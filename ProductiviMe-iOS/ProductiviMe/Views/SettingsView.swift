@@ -41,34 +41,7 @@ struct SettingsView: View {
                 Text("The start and end of your day. Your schedule is built within these hours.")
             }
 
-            Section {
-                Picker("Measure progress by", selection: Binding(
-                    get: { vm.progressMeasure },
-                    set: { vm.setProgressMeasure($0) }
-                )) {
-                    ForEach(ProgressMeasure.allCases) { measure in
-                        Text(measure.title).tag(measure)
-                    }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            } header: { Text("Tracking progress") } footer: {
-                Text(vm.progressMeasure.explanation + (vm.progressMeasure == .task ? "" : " Goals use Priority Percentage."))
-            }
-
-            if vm.progressMeasure != .task {
-                Section {
-                    Stepper(value: Binding(
-                        get: { vm.requiredActivityPoints },
-                        set: { vm.setRequiredActivityPoints($0) }
-                    ), in: 0...10) {
-                        LabeledContent("Required & fixed-time activities",
-                                       value: "\(vm.requiredActivityPoints) \(vm.requiredActivityPoints == 1 ? "point" : "points")")
-                    }
-                } header: { Text("Priority points") } footer: {
-                    Text("Flexible activities are worth their priority (1–10). Required and fixed-time activities have no priority, so they're worth this many points. Set it to 0 to leave them out of Priority Percentage.")
-                }
-            }
+            TrackingProgressSections(vm: vm)
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
@@ -79,5 +52,53 @@ struct SettingsView: View {
         guard !trimmedName.isEmpty else { return }
         vm.setUsername(trimmedName)
         nameSaved = true
+    }
+}
+
+/// The "Tracking progress" and "Priority points" settings. Shown in Settings (from
+/// Home) and in Tracking Settings (from the Progress tab); both edit the same saved values.
+struct TrackingProgressSections: View {
+    @ObservedObject var vm: AppViewModel
+
+    var body: some View {
+        Section {
+            Picker("Measure progress by", selection: Binding(
+                get: { vm.progressMeasure },
+                set: { vm.setProgressMeasure($0) }
+            )) {
+                ForEach(ProgressMeasure.allCases) { measure in
+                    Text(measure.title).tag(measure)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } header: { Text("Tracking progress") } footer: {
+            Text(vm.progressMeasure.explanation + (vm.progressMeasure == .task ? "" : " Goals use Priority Percentage."))
+        }
+
+        if vm.progressMeasure != .task {
+            Section {
+                Stepper(value: Binding(
+                    get: { vm.requiredActivityPoints },
+                    set: { vm.setRequiredActivityPoints($0) }
+                ), in: 0...10) {
+                    LabeledContent("Required & fixed-time activities",
+                                   value: "\(vm.requiredActivityPoints) \(vm.requiredActivityPoints == 1 ? "point" : "points")")
+                }
+            } header: { Text("Priority points") } footer: {
+                Text("Flexible activities are worth their priority (1–10). Required and fixed-time activities have no priority, so they're worth this many points. Set it to 0 to leave them out of Priority Percentage.")
+            }
+        }
+    }
+}
+
+/// Opened from the gear button on the Progress tab.
+struct TrackingSettingsView: View {
+    @ObservedObject var vm: AppViewModel
+
+    var body: some View {
+        Form { TrackingProgressSections(vm: vm) }
+            .navigationTitle("Tracking Settings")
+            .navigationBarTitleDisplayMode(.inline)
     }
 }

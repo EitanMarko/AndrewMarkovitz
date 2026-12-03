@@ -280,7 +280,9 @@ struct ProductivityProgressView: View {
                     }
                     if chartedModes.contains(where: { mode in days.contains { $0.percentage(using: scorings[mode]!) != nil } }) {
                         completionChart(days, scorings: scorings)
-                        Text("Touch the graph to inspect a day.").font(.caption).foregroundStyle(.secondary)
+                        Text(usesWeeklyAverages
+                             ? "Each point is a weekly average. Touch the graph to inspect a day."
+                             : "Touch the graph to inspect a day.").font(.caption).foregroundStyle(.secondary)
                     } else {
                         ContentUnavailableView("No progress to chart yet", systemImage: "chart.xyaxis.line",
                             description: Text("Schedule activities and mark them complete. Your daily completion percentage will appear here."))
@@ -327,6 +329,11 @@ struct ProductivityProgressView: View {
             UserDefaults.standard.synchronize()
         }
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                NavigationLink(value: AppRoute.trackingSettings) {
+                    Label("Tracking Settings", systemImage: "gearshape")
+                }
+            }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
                 Button("Done") {
@@ -408,7 +415,7 @@ struct ProductivityProgressView: View {
         // About 5 labels across the axis for any range; every day for a week or less.
         let tickSpacing = range <= 7 ? 1 : max(1, Int((Double(range) / 5).rounded(.up)))
         // Dots on every day get slow and cluttered over long ranges, so only the line is drawn.
-        let showsDots = range <= 120
+        let showsDots = points.count / max(chartedModes.count, 1) <= 120
         let ticks = days.enumerated().compactMap { index, day in index % tickSpacing == 0 ? day.date : nil }
         let end = calendar.date(byAdding: .day, value: 1, to: days.last!.date)!
         return Chart {
@@ -449,8 +456,25 @@ struct ProductivityProgressView: View {
         .frame(height: 240)
     }
 
+    /// Ranges longer than this are drawn as weekly averages so trends are readable.
+    private static let weeklyAverageThreshold = 120
+    private var usesWeeklyAverages: Bool { range > Self.weeklyAverageThreshold }
+
     private func plotPoints(_ days: [ProgressDay], scoring: ProgressScoring) -> [PlotPoint] {
         var segment = 0
+        if usesWeeklyAverages {
+            // Weeks are counted back from today, so the last point always ends today.
+            // A week's value is its completed points ÷ scheduled points (not an average
+            // of daily percentages), matching how the totals above are calculated.
+            let weeks = stride(from: days.count, to: 0, by: -7).map { end in Array(days[max(0, end - 7)..<end]) }.reversed()
+            return weeks.compactMap { week in
+                let summary = ProgressSummary(days: week, scoring: scoring)
+                guard let percentage = summary.percentage else { segment += 1; return nil }
+                let middle = week[week.count / 2]
+                return PlotPoint(id: "\(scoring.mode.shortTitle)-week-\(week[0].id)", date: middle.date,
+                                 percentage: percentage, segment: segment, mode: scoring.mode)
+            }
+        }
         return days.compactMap { day in
             guard let percentage = day.percentage(using: scoring) else { segment += 1; return nil }
             return PlotPoint(id: "\(scoring.mode.shortTitle)-\(day.id)", date: day.date, percentage: percentage,

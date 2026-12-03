@@ -2,7 +2,7 @@ import SwiftUI
 import Combine
 
 enum AppTab: Hashable { case home, schedule, progress }
-enum AppRoute: Hashable { case dayHours, activities, settings, calendar, goals, goal(UUID), day(Date) }
+enum AppRoute: Hashable { case dayHours, activities, settings, trackingSettings, calendar, goals, goal(UUID), day(Date) }
 
 struct ContentView: View {
     @StateObject private var vm = AppViewModel()
@@ -75,6 +75,7 @@ struct ContentView: View {
                     case .dayHours: DaySetupView(vm: vm)
                     case .activities: ActivitiesView(vm: vm)
                     case .settings: SettingsView(vm: vm)
+                    case .trackingSettings: TrackingSettingsView(vm: vm)
                     case .goals: GoalsView(vm: vm)
                     case .goal(let id): GoalDetailView(vm: vm, goalID: id)
                     case .calendar: CalendarView(vm: vm)
