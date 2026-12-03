@@ -4,7 +4,6 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var vm: AppViewModel
     @State private var name: String
-    @State private var nameSaved = false
 
     init(vm: AppViewModel) {
         self.vm = vm
@@ -18,15 +17,15 @@ struct SettingsView: View {
             Section {
                 TextField("Your name", text: $name)
                     .textContentType(.givenName)
+                    // Names aren't dictionary words; autocorrect would "fix" them as you leave.
+                    .autocorrectionDisabled()
                     .submitLabel(.done)
-                    .onSubmit(saveName)
-                Button("Save Name", action: saveName)
-                    .disabled(trimmedName == vm.username)
-                if nameSaved {
-                    Label("Name saved", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                }
+                    // Clearing the field leaves it empty; show the saved name again when done.
+                    .onSubmit { if trimmedName.isEmpty { name = vm.username } }
             } header: { Text("Name") } footer: {
-                Text("This name appears in your Home greeting.")
+                Text(trimmedName.isEmpty
+                     ? "Type a name. Your Home greeting keeps \(vm.username.isEmpty ? "saying Welcome" : "your current name") until you do."
+                     : "Changes save as you type. This name appears in your Home greeting.")
             }
 
             Section {
@@ -45,14 +44,14 @@ struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: name) { _, _ in nameSaved = false }
+        // Every change is saved right away. An empty name isn't saved, so the
+        // Home greeting never goes blank.
+        .onChange(of: name) { _, _ in
+            if !trimmedName.isEmpty && trimmedName != vm.username { vm.setUsername(trimmedName) }
+        }
+        .onDisappear { if trimmedName.isEmpty { name = vm.username } }
     }
 
-    private func saveName() {
-        guard !trimmedName.isEmpty else { return }
-        vm.setUsername(trimmedName)
-        nameSaved = true
-    }
 }
 
 /// The "Tracking progress" and "Priority points" settings. Shown in Settings (from
