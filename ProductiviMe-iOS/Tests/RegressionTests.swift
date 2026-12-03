@@ -38,6 +38,7 @@ struct RegressionTests {
         try homeStatusAndProfile()
         try progressHistoryLifecycle()
         priorityScoring()
+        optimizeSchedule()
         print("Passed \(assertions) regression assertions.")
     }
 
@@ -533,6 +534,35 @@ struct RegressionTests {
         check(vm.currentScheduleStatus(at: at(9)) == .activity(name: "Meeting", start: "9:00", end: "10:00", completed: false), "Rollover updates Home without old completion")
         vm.setUsername("  ")
         check(vm.username.isEmpty, "Clearing name restores neutral greeting")
+    }
+
+    static func optimizeSchedule() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 11, day: 23, hour: 7))!
+        let defaults = MemoryDefaults()
+        let vm = AppViewModel(defaults: defaults, calendar: calendar, now: { now })
+        let gym = ActivityRecord(name: "Gym", details: .flexible(duration: 60, value: 9, doToday: false), weekdays: Set(1...7))
+        let read = ActivityRecord(name: "Read", details: .flexible(duration: 60, value: 2, doToday: false), weekdays: Set(1...7))
+        let call = ActivityRecord(name: "Call", details: .flexible(duration: 30, value: 6, doToday: false))
+        check(vm.addActivity(gym) && vm.addActivity(read) && vm.addActivity(call), "Create optimize fixtures")
+        let before = vm.schedule(for: now)
+        // A 1-hour day only fits one hour-long activity; the optimizer should pick Gym.
+        let preview = vm.previewSchedule(for: now, start: 9 * 60, end: 10 * 60, activityIDs: [gym.id, read.id])
+        let names = Set(preview.schedule?.intervals.flatMap { $0.activities.map(\.name) } ?? [])
+        check(names == ["Gym"], "Optimizer keeps the higher-priority activity")
+        let after = vm.schedule(for: now)
+        check(after.start == before.start && after.end == before.end && after.eligible.count == before.eligible.count,
+              "Previewing doesn't change the day")
+        check(vm.applySchedulePlan(on: now, start: 9 * 60, end: 11 * 60, activityIDs: [gym.id, call.id]), "Apply optimized plan")
+        let applied = vm.schedule(for: now)
+        check(applied.start == 9 * 60 && applied.end == 11 * 60, "Applied hours become the day's hours")
+        check(Set(applied.eligible.map(\.id)) == [gym.id, call.id], "Applied activities are exactly the chosen ones")
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: now)!
+        check(vm.schedule(for: tomorrow).eligible.contains { $0.id == read.id }, "Other days are unchanged")
+        check(!vm.applySchedulePlan(on: now, start: 11 * 60, end: 9 * 60, activityIDs: [gym.id]), "Invalid hours are rejected")
+        let reloaded = AppViewModel(defaults: defaults, calendar: calendar, now: { now })
+        check(Set(reloaded.schedule(for: now).eligible.map(\.id)) == [gym.id, call.id], "Applied plan survives restart")
     }
 
     static func priorityScoring() {

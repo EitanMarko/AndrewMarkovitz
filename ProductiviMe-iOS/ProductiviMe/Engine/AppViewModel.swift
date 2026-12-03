@@ -328,9 +328,40 @@ final class AppViewModel: ObservableObject {
     /// Pure projection: browsing the calendar never changes today's state or saves previews.
     func schedule(for date: Date) -> DaySchedule {
         let plan = dayPlans[dayKey(date)] ?? DayPlan()
-        let start = plan.start ?? activeStart
-        let end = plan.end ?? activeEnd
-        let entries = catalog.filter { isSelected($0, on: date) }
+        return buildSchedule(for: date, start: plan.start ?? activeStart, end: plan.end ?? activeEnd,
+                             including: { self.isSelected($0, on: date) })
+    }
+
+    /// What the scheduler would produce for `date` with different hours and activities.
+    /// Nothing is saved; use `applySchedulePlan` to make it the day's schedule.
+    func previewSchedule(for date: Date, start: Int, end: Int, activityIDs: Set<UUID>) -> DaySchedule {
+        buildSchedule(for: date, start: start, end: end, including: { activityIDs.contains($0.id) })
+    }
+
+    /// Makes `start`–`end` and exactly `activityIDs` this date's plan. Completions and
+    /// per-day edits are kept. Returns false (and sets `errorMessage`) for invalid hours.
+    @discardableResult
+    func applySchedulePlan(on date: Date, start: Int, end: Int, activityIDs: Set<UUID>) -> Bool {
+        refreshIfNeeded()
+        do {
+            _ = try BangForYourBuck(startTime: TimeParser.toString(start), endTime: TimeParser.toString(end))
+        } catch { errorMessage = error.localizedDescription; return false }
+        let key = dayKey(date)
+        dayPlans[key, default: DayPlan()].start = start
+        dayPlans[key, default: DayPlan()].end = end
+        for record in catalog {
+            dayPlans[key, default: DayPlan()].selections[record.id] = activityIDs.contains(record.id)
+        }
+        rebuildSchedule()
+        recordProgress(for: date)
+        save()
+        return true
+    }
+
+    private func buildSchedule(for date: Date, start: Int, end: Int,
+                               including isIncluded: (ActivityRecord) -> Bool) -> DaySchedule {
+        let plan = dayPlans[dayKey(date)] ?? DayPlan()
+        let entries = catalog.filter(isIncluded)
             .sorted { $0.id.uuidString < $1.id.uuidString }.map {
                 EligibleActivity(record: plan.overrides[$0.id] ?? $0, completed: plan.completed.contains($0.id))
             }

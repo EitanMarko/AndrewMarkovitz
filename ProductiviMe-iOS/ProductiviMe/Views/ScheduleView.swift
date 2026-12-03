@@ -18,6 +18,7 @@ struct DayScheduleView: View {
     @State private var showingAdd = false
     @State private var showingLibrary = false
     @State private var showingHours = false
+    @State private var showingOptimize = false
     @State private var editing: ActivityRecord?
     private let calendar = Calendar.autoupdatingCurrent
 
@@ -33,6 +34,15 @@ struct DayScheduleView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     dateHeader(day).id("scheduleTop")
+                    Button { showingOptimize = true } label: {
+                        Label("Optimize Schedule", systemImage: "wand.and.stars")
+                            .font(.headline)
+                            .foregroundStyle(Color.black)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Capsule().fill(Color.goalsLime))
+                    }
+                    .buttonStyle(.plain)
                     if let error = day.error { conflicts(day, error: error) }
                     if let schedule = day.schedule {
                         VStack(spacing: 0) {
@@ -100,6 +110,7 @@ struct DayScheduleView: View {
             .sheet(item: $editing) { record in AddActivitySheet(vm: vm, record: record, date: date) }
             .sheet(isPresented: $showingLibrary) { DayActivitiesSheet(vm: vm, date: date) }
             .sheet(isPresented: $showingHours) { DayHoursSheet(vm: vm, date: date) }
+            .sheet(isPresented: $showingOptimize) { OptimizeScheduleView(vm: vm, date: date) }
         }
     }
 
