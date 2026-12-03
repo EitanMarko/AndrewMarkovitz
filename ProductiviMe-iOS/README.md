@@ -15,3 +15,9 @@ bash Tests/run-tests.sh
 ```
 
 See `Tests/README.md` for additional manual UI checks. App data is stored locally using UserDefaults.
+
+## Faster launch checks
+
+Choose the **ProductiviMe Fast Launch** scheme in Xcode to run an optimized Release build without attaching LLDB. The first build can take longer, but it avoids debugger startup overhead when opening the app. The regular ProductiviMe scheme remains available for breakpoints and debugging. You can also launch the installed app directly from the simulator Home Screen.
+
+The launch screen has no timer or forced wait; iOS dismisses it when the app is ready. Test data stays in the app container for the selected simulator, not in this repository. Switching simulators creates a separate data store.
