@@ -56,17 +56,72 @@ struct ProductivityProgressView: View {
         }
     }
 
-    /// The number of calendar days covered, counting back from today (today included).
-    private var range: Int {
+    /// Days the graph covers, counting back from today (today included).
+    private var range: Int { chosenRange }
+
+    /// When Find a Day widened the range: the day it was widened for, the
+    /// range it was widened to, and the range before, so it can be undone.
+    private struct Widening {
+        let day: Date
+        let days: Int
+        let previous: [Int] // years, months, weeks, days
+    }
+    @State private var widening: Widening?
+
+    /// Graph length that puts `daysAgo` (0 = today) a quarter of the way in, so a
+    /// quarter of the graph comes before it and the rest runs up to today.
+    static func expandedRange(toShowDaysAgo daysAgo: Int) -> Int {
+        let selectedToToday = daysAgo + 1
+        let before = Int((Double(selectedToToday) / 3).rounded(.up)) // before ÷ total ≥ 25%
+        return selectedToToday + before
+    }
+
+    /// The user's chosen range in days, counting back from today (today included).
+    private var chosenRange: Int { span(years: rangeYears, months: rangeMonths, weeks: rangeWeeks, days: rangeDays) }
+
+    /// Days covered by a years/months/weeks/days range ending today.
+    private func span(years: Int, months: Int, weeks: Int, days: Int) -> Int {
+        max(exactSpan(years: years, months: months, weeks: weeks, days: days), 1)
+    }
+
+    private func exactSpan(years: Int, months: Int, weeks: Int, days: Int) -> Int {
         let today = calendar.startOfDay(for: vm.today)
         var components = DateComponents()
-        components.day = -rangeDays
-        components.weekOfYear = -rangeWeeks
-        components.month = -rangeMonths
-        components.year = -rangeYears
+        components.day = -days
+        components.weekOfYear = -weeks
+        components.month = -months
+        components.year = -years
         guard let start = calendar.date(byAdding: components, to: today),
               let span = calendar.dateComponents([.day], from: start, to: today).day else { return 7 }
-        return max(span, 1)
+        return span
+    }
+
+    /// Splits a number of days into years, months, weeks and days that cover exactly
+    /// that many days back from today, within each field's limit.
+    private func components(coveringDays requested: Int) -> [Int] {
+        // The longest range the fields allow is 100 years.
+        let target = min(requested, exactSpan(years: RangeUnit.years.limit, months: 0, weeks: 0, days: 0))
+        let today = calendar.startOfDay(for: vm.today)
+        let start = calendar.date(byAdding: .day, value: -target, to: today)!
+        let parts = calendar.dateComponents([.year, .month, .day], from: start, to: today)
+        var years = min(parts.year ?? 0, RangeUnit.years.limit)
+        var months = parts.month ?? 0
+        var days = parts.day ?? 0
+        // Months counted forward from the start can differ by a day or two from
+        // months counted back from today, so correct the day count exactly.
+        days += target - exactSpan(years: years, months: months, weeks: 0, days: days)
+        if days < 0 { // borrow a month
+            months -= 1
+            days = target - exactSpan(years: years, months: months, weeks: 0, days: 0)
+        }
+        if months < 0 { years -= 1; months += 12 }
+        days = max(days, 0)
+        return [years, months, days / 7, days % 7]
+    }
+
+    private func applyRange(_ parts: [Int]) {
+        rangeYears = parts[0]; rangeMonths = parts[1]; rangeWeeks = parts[2]; rangeDays = parts[3]
+        if parts.allSatisfy({ $0 == 0 }) { rangeDays = 7 }
     }
 
     /// "1 year, 2 months and 3 days" style description of the chosen range.
@@ -190,6 +245,18 @@ struct ProductivityProgressView: View {
                     let onlyDays = rangeWeeks == 0 && rangeMonths == 0 && rangeYears == 0
                     Text("Across the last \(rangeDescription)\(onlyDays ? "" : " (\(range.formatted()) days)") · Today is still in progress")
                         .font(.caption).foregroundStyle(.secondary)
+                    if let widening {
+                        Text("Widened to show \(widening.day.formatted(date: .abbreviated, time: .omitted)).")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("Undo") {
+                            withAnimation(.snappy) {
+                                self.widening = nil
+                                applyRange(widening.previous)
+                                selectedDate = nil
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 16) {
@@ -245,7 +312,13 @@ struct ProductivityProgressView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("Progress")
         .onAppear { vm.refreshIfNeeded() }
-        .onChange(of: range) { _, _ in selectedDate = nil }
+        // Changing the range yourself drops any temporary widening and selection.
+        .onChange(of: chosenRange) { _, newRange in
+            // Keep the selection when Find a Day itself just widened the range.
+            if newRange == widening?.days { return }
+            widening = nil
+            selectedDate = nil
+        }
         // Leaving the app (including before it's swiped away): finish any typing and
         // write the range to disk right away so it can't be lost.
         .onChange(of: scenePhase) { _, phase in
@@ -281,7 +354,20 @@ struct ProductivityProgressView: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Show Progress") {
-                            selectedDate = calendar.startOfDay(for: lookupDate)
+                            let picked = calendar.startOfDay(for: lookupDate)
+                            let today = calendar.startOfDay(for: vm.today)
+                            let daysAgo = max(0, calendar.dateComponents([.day], from: picked, to: today).day ?? 0)
+                            withAnimation(.snappy) {
+                                // Widen the saved range only when the day is older than it.
+                                if daysAgo >= chosenRange {
+                                    let parts = components(coveringDays: Self.expandedRange(toShowDaysAgo: daysAgo))
+                                    let days = span(years: parts[0], months: parts[1], weeks: parts[2], days: parts[3])
+                                    widening = Widening(day: picked, days: days,
+                                                        previous: [rangeYears, rangeMonths, rangeWeeks, rangeDays])
+                                    applyRange(parts)
+                                }
+                                selectedDate = picked
+                            }
                             showingDateSearch = false
                         }
                     }
