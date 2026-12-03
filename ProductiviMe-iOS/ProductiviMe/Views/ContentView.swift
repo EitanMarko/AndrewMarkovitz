@@ -13,6 +13,8 @@ struct ContentView: View {
     @State private var schedulePath: [AppRoute] = []
     @State private var scheduleResetID = UUID()
     @State private var progressPath: [AppRoute] = []
+    /// Set once the first-launch profile page is finished, so it never shows again.
+    @AppStorage("hasCompletedWelcome") private var hasCompletedWelcome = false
     private let dayCheck = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -23,6 +25,14 @@ struct ContentView: View {
                 .tabItem { Label("Schedule", systemImage: "clock") }.tag(AppTab.schedule)
             tabStack(path: $progressPath) { ProductivityProgressView(vm: vm) }
                 .tabItem { Label("Progress", systemImage: "chart.xyaxis.line") }.tag(AppTab.progress)
+        }
+        // Existing users who already set a name skip the welcome page.
+        .fullScreenCover(isPresented: Binding(
+            get: { !hasCompletedWelcome && vm.username.isEmpty },
+            set: { if !$0 { hasCompletedWelcome = true } }
+        )) {
+            WelcomeView(vm: vm) { hasCompletedWelcome = true }
+                .interactiveDismissDisabled()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { vm.refreshToday() }
