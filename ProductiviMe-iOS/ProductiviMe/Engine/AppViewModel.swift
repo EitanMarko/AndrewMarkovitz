@@ -13,6 +13,10 @@ final class AppViewModel: ObservableObject {
     @Published var errorMessage: String?
     @Published private(set) var username = ""
     @Published private(set) var goals: [PersonalGoal] = []
+    /// How day performance is measured (Settings).
+    @Published private(set) var progressMeasure: ProgressMeasure = .task
+    /// Points a required or fixed-time activity is worth in Priority Percentage (Settings, 0–10).
+    @Published private(set) var requiredActivityPoints = 10
 
     private let defaults: UserDefaults
     private let now: () -> Date
@@ -60,6 +64,8 @@ final class AppViewModel: ObservableObject {
         var username: String?
         var goals: [PersonalGoal]?
         var progressHistory: [String: DailyProgress]?
+        var progressMeasure: ProgressMeasure?
+        var requiredActivityPoints: Int?
     }
 
     init(defaults: UserDefaults = .standard, calendar: Calendar = .autoupdatingCurrent,
@@ -74,6 +80,8 @@ final class AppViewModel: ObservableObject {
                 progressHistory = saved.progressHistory ?? [:]
                 username = saved.username ?? ""
                 goals = saved.goals ?? []
+                progressMeasure = saved.progressMeasure ?? .task
+                requiredActivityPoints = min(max(saved.requiredActivityPoints ?? 10, 0), 10)
                 catalog = saved.catalog
                 customOrder = saved.customOrder
                 dayStartMinutes = saved.dayStart
@@ -246,7 +254,8 @@ final class AppViewModel: ObservableObject {
             if dayPlans[key]?.completed.contains(entry.id) == true { finished.insert(entry.id) }
             else { finished.remove(entry.id) }
             progressHistory[key] = DailyProgress(id: key, date: history.date, scheduledIDs: history.scheduledIDs,
-                                                 completedIDs: finished, hasConflict: history.hasConflict)
+                                                 completedIDs: finished, hasConflict: history.hasConflict,
+                                                 priorities: history.priorities)
         } else { recordProgress(for: date) }
         rebuildSchedule()
         save()
@@ -373,7 +382,8 @@ final class AppViewModel: ObservableObject {
         let key = dayKey(day.date)
         progressHistory[key] = DailyProgress(id: key, date: calendar.startOfDay(for: day.date),
             scheduledIDs: Set(scheduled.map(\.id)), completedIDs: Set(scheduled.filter(\.completed).map(\.id)),
-            hasConflict: day.error != nil)
+            hasConflict: day.error != nil,
+            priorities: Self.priorities(of: scheduled.map(\.record)))
     }
 
     private func date(forDayKey key: String) -> Date? {
@@ -402,8 +412,9 @@ final class AppViewModel: ObservableObject {
 
     func goalProgress(for goal: PersonalGoal) -> GoalProgress? {
         guard let target = goal.target else { return nil }
+        let scoring = scoring(progressMeasure.primaryScoring)
         return GoalProgress(target: target, history: Array(progressHistory.values), now: now(), calendar: calendar,
-                            remainingOccurrences: projectedGoalOccurrences(target))
+                            remainingOccurrences: projectedGoalOccurrences(target, scoring: scoring), scoring: scoring)
     }
 
     func goalActivityNames(_ target: ProductivityTarget) -> [String] {
@@ -413,7 +424,8 @@ final class AppViewModel: ObservableObject {
         }.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
-    private func projectedGoalOccurrences(_ target: ProductivityTarget) -> Int {
+    /// Planned points still to come in a goal's period (occurrences, in task mode).
+    private func projectedGoalOccurrences(_ target: ProductivityTarget, scoring: ProgressScoring) -> Int {
         guard let end = target.endExclusive(calendar: calendar) else { return 0 }
         let today = calendar.startOfDay(for: now())
         let start = max(calendar.startOfDay(for: target.startDate), today)
@@ -426,22 +438,24 @@ final class AppViewModel: ObservableObject {
         if start == today {
             let record = progressHistory[dayKey(today)]
             if let record, !record.hasConflict {
-                count = target.activityIDs.map { record.scheduledIDs.intersection($0).count } ?? record.scheduledCount
+                let ids = target.activityIDs.map { record.scheduledIDs.intersection($0) } ?? record.scheduledIDs
+                count = ids.reduce(0) { $0 + scoring.points(for: $1, in: record) }
             }
             futureStart = calendar.date(byAdding: .day, value: 1, to: today)!
         }
         guard futureStart < end else { return count }
         for activity in activities {
+            let points = activityPoints(activity, scoring: scoring)
             if activity.weekdays.isEmpty {
-                if let date = date(forDayKey: activity.oneTimeDay), date >= futureStart && date < end { count += 1 }
+                if let date = date(forDayKey: activity.oneTimeDay), date >= futureStart && date < end { count += points }
             } else {
                 let lower = max(futureStart, activity.recurrenceStart.map { calendar.startOfDay(for: $0) } ?? futureStart)
                 if lower < end {
                     let days = calendar.dateComponents([.day], from: lower, to: end).day!
-                    count += (days / 7) * activity.weekdays.count
+                    count += (days / 7) * activity.weekdays.count * points
                     let weekday = calendar.component(.weekday, from: lower)
                     for offset in 0..<(days % 7) {
-                        if activity.weekdays.contains((weekday - 1 + offset) % 7 + 1) { count += 1 }
+                        if activity.weekdays.contains((weekday - 1 + offset) % 7 + 1) { count += points }
                     }
                 }
             }
@@ -451,11 +465,49 @@ final class AppViewModel: ObservableObject {
             guard let date = date(forDayKey: key), date >= futureStart && date < end else { continue }
             for activity in activities {
                 if let selected = plan.selections[activity.id] {
-                    count += (selected ? 1 : 0) - (activity.occurs(on: date, calendar: calendar) ? 1 : 0)
+                    let points = activityPoints(plan.overrides[activity.id] ?? activity, scoring: scoring)
+                    count += ((selected ? 1 : 0) - (activity.occurs(on: date, calendar: calendar) ? 1 : 0)) * points
                 }
             }
         }
         return max(0, count)
+    }
+
+    // MARK: - Progress measure
+
+    /// Priority of each flexible, non-required activity. Required and fixed-time
+    /// activities are left out; they're worth `requiredActivityPoints`.
+    private static func priorities(of records: [ActivityRecord]) -> [UUID: Int] {
+        var result: [UUID: Int] = [:]
+        for record in records {
+            if case .flexible(_, let value, let required) = record.details, !required {
+                result[record.id] = value ?? 5
+            }
+        }
+        return result
+    }
+
+    private func activityPoints(_ activity: ActivityRecord, scoring: ProgressScoring) -> Int {
+        guard scoring.mode == .priority else { return 1 }
+        return Self.priorities(of: [activity])[activity.id] ?? scoring.requiredPoints
+    }
+
+    /// Scoring for one measure, using the current Settings.
+    func scoring(_ mode: ScoringMode) -> ProgressScoring {
+        ProgressScoring(mode: mode, requiredPoints: requiredActivityPoints,
+                        fallbackPriorities: Self.priorities(of: catalog))
+    }
+
+    func setProgressMeasure(_ measure: ProgressMeasure) {
+        guard canSave else { return }
+        progressMeasure = measure
+        save()
+    }
+
+    func setRequiredActivityPoints(_ points: Int) {
+        guard canSave else { return }
+        requiredActivityPoints = min(max(points, 0), 10)
+        save()
     }
 
     func toggleGoalCompletion(id: UUID) {
@@ -532,7 +584,8 @@ final class AppViewModel: ObservableObject {
             let data = try JSONEncoder().encode(SavedState(catalog: catalog, customOrder: customOrder,
                 dayStart: activeStart, dayEnd: activeEnd, day: currentDay,
                 selections: dayPlans[currentDay]?.selections ?? [:],
-                completed: dayPlans[currentDay]?.completed ?? [], dayPlans: dayPlans, username: username, goals: goals, progressHistory: progressHistory))
+                completed: dayPlans[currentDay]?.completed ?? [], dayPlans: dayPlans, username: username, goals: goals, progressHistory: progressHistory,
+                progressMeasure: progressMeasure, requiredActivityPoints: requiredActivityPoints))
             defaults.set(data, forKey: storageKey)
         } catch { errorMessage = "Your changes could not be saved: \(error.localizedDescription)" }
     }

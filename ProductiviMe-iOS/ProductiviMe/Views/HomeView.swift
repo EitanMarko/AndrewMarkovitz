@@ -12,7 +12,7 @@ struct HomeView: View {
                         .font(.largeTitle.bold())
                         .accessibilityAddTraits(.isHeader)
                     if vm.username.isEmpty {
-                        NavigationLink("Set your name", value: AppRoute.profile).font(.subheadline)
+                        NavigationLink("Set your name", value: AppRoute.settings).font(.subheadline)
                     }
                 }
                 TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -29,9 +29,6 @@ struct HomeView: View {
                     }
                 }
                 VStack(spacing: 12) {
-                    NavigationLink(value: AppRoute.dayHours) {
-                        homeLink(title: "Day Hours", subtitle: "Set the start and end of your day", icon: "sun.max", color: .orange)
-                    }
                     NavigationLink(value: AppRoute.activities) {
                         homeLink(title: "Activities", subtitle: "Open your activity bank", icon: "list.bullet.rectangle", color: .blue)
                     }
@@ -51,7 +48,7 @@ struct HomeView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                NavigationLink(value: AppRoute.profile) { Label("Your name", systemImage: "person.crop.circle") }
+                NavigationLink(value: AppRoute.settings) { Label("Settings", systemImage: "gearshape") }
             }
         }
         .onAppear { vm.refreshIfNeeded() }
@@ -101,33 +98,4 @@ struct HomeView: View {
         .padding(16)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
     }
-}
-
-struct ProfileView: View {
-    @ObservedObject var vm: AppViewModel
-    @State private var name: String
-    @State private var saved = false
-
-    init(vm: AppViewModel) {
-        self.vm = vm
-        _name = State(initialValue: vm.username)
-    }
-
-    var body: some View {
-        Form {
-            Section {
-                TextField("Your name", text: $name).textContentType(.givenName).submitLabel(.done)
-                    .onSubmit { save() }
-            } footer: { Text("This name appears in your Home greeting.") }
-            Section {
-                Button("Save Name") { save() }
-                if saved { Label("Name saved", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
-            }
-        }
-        .navigationTitle("Your Name")
-        .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: name) { _, _ in saved = false }
-    }
-
-    private func save() { vm.setUsername(name); saved = true }
 }

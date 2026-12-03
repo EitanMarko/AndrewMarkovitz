@@ -101,12 +101,15 @@ struct GoalDetailView: View {
                     if let progress = vm.goalProgress(for: goal) {
                         Section("Your productivity") {
                             LabeledContent("Target", value: goalPercent(progress.target.percentage))
-                            LabeledContent("Completion rate", value: progress.average.map(goalPercent) ?? "No recorded occurrences")
-                            LabeledContent("Completed / scheduled", value: "\(progress.completedCount) / \(progress.scheduledCount)")
+                            LabeledContent(progress.usesPoints ? "Priority completion rate" : "Completion rate",
+                                           value: progress.average.map(goalPercent) ?? "No recorded occurrences")
+                            LabeledContent(progress.usesPoints ? "Points completed / scheduled" : "Completed / scheduled",
+                                           value: "\(progress.completedCount) / \(progress.scheduledCount)")
                             Text(vm.goalActivityNames(progress.target).joined(separator: ", ")).foregroundStyle(.secondary)
                             Text(goalStatus(progress)).font(.headline)
                             Text(goalPeriod(progress)).foregroundStyle(.secondary)
-                            LabeledContent("Planned occurrences remaining", value: "\(progress.remainingOccurrences)")
+                            LabeledContent(progress.usesPoints ? "Planned points remaining" : "Planned occurrences remaining",
+                                           value: "\(progress.remainingOccurrences)")
                             LabeledContent("Days remaining", value: "\(progress.remainingDays)\(progress.hasStarted && !progress.hasEnded ? " (including today)" : "")")
                         }
                         Section(progress.hasEnded ? "Your result" : "The path to your goal") {
@@ -116,11 +119,13 @@ struct GoalDetailView: View {
                             Section("Recent daily productivity") {
                                 Chart {
                                     ForEach(Array(progress.records.suffix(30))) { record in
-                                        BarMark(x: .value("Day", record.date, unit: .day),
-                                                y: .value("Productivity", record.percentage!))
-                                            .foregroundStyle(Color.accentColor)
-                                            .accessibilityLabel(record.date.formatted(date: .abbreviated, time: .omitted))
-                                            .accessibilityValue(goalPercent(record.percentage!))
+                                        if let percent = progress.percentage(of: record) {
+                                            BarMark(x: .value("Day", record.date, unit: .day),
+                                                    y: .value("Productivity", percent))
+                                                .foregroundStyle(Color.accentColor)
+                                                .accessibilityLabel(record.date.formatted(date: .abbreviated, time: .omitted))
+                                                .accessibilityValue(goalPercent(percent))
+                                        }
                                     }
                                     RuleMark(y: .value("Target", progress.target.percentage))
                                         .foregroundStyle(.secondary).lineStyle(StrokeStyle(dash: [4, 4]))
@@ -179,7 +184,9 @@ struct GoalDetailView: View {
             Text("That doesn't erase the work you've done. Every next step still matters. You can adjust your target or extend the time frame, and keep building a rhythm that works for you.")
         } else if let required = progress.requiredAverage {
             Text(goalPercent(ceil(required * 10) / 10)).font(.largeTitle.bold())
-            Text("Complete at least \(progress.requiredCompletions) of \(progress.remainingOccurrences) planned occurrences, including all of today's occurrences.")
+            Text(progress.usesPoints
+                 ? "Earn at least \(progress.requiredCompletions) of \(progress.remainingOccurrences) planned priority points, including all of today's activities."
+                 : "Complete at least \(progress.requiredCompletions) of \(progress.remainingOccurrences) planned occurrences, including all of today's occurrences.")
             if required <= 0 {
                 Text("Your recorded completions have already put this target within reach even with no further completions, based on the current plan. Keep going at a pace that works for you.")
             } else {

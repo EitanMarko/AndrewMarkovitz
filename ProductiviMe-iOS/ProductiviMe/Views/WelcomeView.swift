@@ -44,7 +44,7 @@ struct WelcomeView: View {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .strokeBorder(Color.goalsLime, lineWidth: 2)
                 )
-            Text("You can change this anytime from the profile button on the Home screen.")
+            Text("You can change this anytime in Settings, from the gear button on the Home screen.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

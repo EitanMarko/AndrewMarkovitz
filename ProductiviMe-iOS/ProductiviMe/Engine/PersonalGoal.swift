@@ -56,11 +56,21 @@ struct GoalProgress {
     let requiredCompletions: Int
     let hasStarted: Bool
     let hasEnded: Bool
+    /// Task mode counts activities; priority mode counts priority points.
+    /// `scheduledCount`, `completedCount`, `remainingOccurrences` and
+    /// `requiredCompletions` are in the same unit.
+    let scoring: ProgressScoring
+
+    var usesPoints: Bool { scoring.mode == .priority }
+
+    func percentage(of record: DailyProgress) -> Double? { scoring.percentage(record) }
 
     var isAchieved: Bool { hasEnded && (average.map { $0 + 0.000001 >= target.percentage } ?? false) }
     var isImpossible: Bool { !hasEnded && requiredCompletions > remainingOccurrences }
 
-    init?(target: ProductivityTarget, history: [DailyProgress], now: Date, calendar: Calendar, remainingOccurrences: Int = 0) {
+    init?(target: ProductivityTarget, history: [DailyProgress], now: Date, calendar: Calendar, remainingOccurrences: Int = 0,
+          scoring: ProgressScoring = .task) {
+        self.scoring = scoring
         guard let end = target.endExclusive(calendar: calendar) else { return nil }
         let start = calendar.startOfDay(for: target.startDate)
         let today = calendar.startOfDay(for: now)
@@ -82,19 +92,20 @@ struct GoalProgress {
             let ids = target.activityIDs.map { record.scheduledIDs.intersection($0) } ?? record.scheduledIDs
             guard !record.hasConflict, !ids.isEmpty else { return nil }
             return DailyProgress(id: record.id, date: record.date, scheduledIDs: ids,
-                                 completedIDs: record.completedIDs.intersection(ids), hasConflict: false)
+                                 completedIDs: record.completedIDs.intersection(ids), hasConflict: false,
+                                 priorities: record.priorities)
         }.sorted { $0.date < $1.date }
         let past = records.filter { calendar.startOfDay(for: $0.date) < today }
         // A recorded rest day is valid history, not a missing or failed occurrence.
         let validPastDays = Set(inPeriod.filter { !$0.hasConflict && calendar.startOfDay(for: $0.date) < today }
             .map { calendar.startOfDay(for: $0.date) }).count
         missingPastDays = max(0, totalDays - remainingDays - validPastDays)
-        scheduledCount = records.reduce(0) { $0 + $1.scheduledCount }
-        completedCount = records.reduce(0) { $0 + $1.completedCount }
+        scheduledCount = records.reduce(0) { $0 + scoring.scheduledPoints($1) }
+        completedCount = records.reduce(0) { $0 + scoring.completedPoints($1) }
         average = scheduledCount > 0 ? Double(completedCount) / Double(scheduledCount) * 100 : nil
         self.remainingOccurrences = hasEnded ? 0 : max(0, remainingOccurrences)
-        let pastScheduled = past.reduce(0) { $0 + $1.scheduledCount }
-        let pastCompleted = past.reduce(0) { $0 + $1.completedCount }
+        let pastScheduled = past.reduce(0) { $0 + scoring.scheduledPoints($1) }
+        let pastCompleted = past.reduce(0) { $0 + scoring.completedPoints($1) }
         let projectedTotal = pastScheduled + self.remainingOccurrences
         requiredCompletions = max(0, Int(ceil(target.percentage / 100 * Double(projectedTotal) - 0.0000001)) - pastCompleted)
         requiredAverage = self.remainingOccurrences > 0 ? Double(requiredCompletions) / Double(self.remainingOccurrences) * 100 : nil

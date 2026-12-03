@@ -37,6 +37,7 @@ struct RegressionTests {
         calendarGeometry()
         try homeStatusAndProfile()
         try progressHistoryLifecycle()
+        priorityScoring()
         print("Passed \(assertions) regression assertions.")
     }
 
@@ -532,6 +533,40 @@ struct RegressionTests {
         check(vm.currentScheduleStatus(at: at(9)) == .activity(name: "Meeting", start: "9:00", end: "10:00", completed: false), "Rollover updates Home without old completion")
         vm.setUsername("  ")
         check(vm.username.isEmpty, "Clearing name restores neutral greeting")
+    }
+
+    static func priorityScoring() {
+        // The original example: 4 activities worth 20 points, 3 completed for 18 points → 90%.
+        let a = UUID(), b = UUID(), c = UUID(), d = UUID()
+        let day = DailyProgress(id: "p", date: Date(), scheduledIDs: [a, b, c, d], completedIDs: [a, b, c],
+                                hasConflict: false, priorities: [a: 8, b: 6, c: 4, d: 2])
+        let priority = ProgressScoring(mode: .priority, requiredPoints: 10)
+        check(priority.scheduledPoints(day) == 20 && priority.completedPoints(day) == 18, "Priority points add up")
+        check(priority.percentage(day) == 90, "Priority percentage is completed ÷ scheduled points")
+        check(day.percentage == 75, "Task percentage still counts activities equally")
+        // Required/fixed activities (no saved priority) use the Settings value.
+        let required = UUID()
+        let mixed = DailyProgress(id: "m", date: Date(), scheduledIDs: [a, required], completedIDs: [required],
+                                  hasConflict: false, priorities: [a: 5])
+        check(ProgressScoring(mode: .priority, requiredPoints: 10).percentage(mixed).map { abs($0 - 100.0 * 10 / 15) < 0.001 } == true,
+              "Required activity defaults to 10 points")
+        check(ProgressScoring(mode: .priority, requiredPoints: 0).percentage(mixed) == 0, "Required activity at 0 points is left out")
+        let onlyRequired = DailyProgress(id: "r", date: Date(), scheduledIDs: [required], completedIDs: [], hasConflict: false, priorities: [:])
+        check(ProgressScoring(mode: .priority, requiredPoints: 0).percentage(onlyRequired) == nil, "A day worth 0 points has no percentage")
+        // Older days without saved priorities fall back to the activity bank.
+        let old = DailyProgress(id: "o", date: Date(), scheduledIDs: [a, b], completedIDs: [a], hasConflict: false)
+        check(ProgressScoring(mode: .priority, requiredPoints: 10, fallbackPriorities: [a: 3, b: 1]).percentage(old) == 75,
+              "Older days use current priorities")
+        // Goals count points in priority mode.
+        let calendar = Calendar(identifier: .gregorian)
+        let start = calendar.startOfDay(for: Date(timeIntervalSince1970: 1_700_000_000))
+        let later = calendar.date(byAdding: .day, value: 1, to: start)!
+        let record = DailyProgress(id: "g", date: start, scheduledIDs: [a, b, c, d], completedIDs: [a, b, c],
+                                   hasConflict: false, priorities: [a: 8, b: 6, c: 4, d: 2])
+        let goal = GoalProgress(target: ProductivityTarget(percentage: 90, startDate: start, amount: 1, unit: .weeks),
+                                history: [record], now: later, calendar: calendar, remainingOccurrences: 20, scoring: priority)!
+        check(goal.average == 90 && goal.scheduledCount == 20 && goal.completedCount == 18, "Goal averages use points")
+        check(goal.requiredCompletions == 18, "Required points to reach the target")
     }
 
     static func progressHistoryLifecycle() throws {

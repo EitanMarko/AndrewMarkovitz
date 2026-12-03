@@ -84,11 +84,43 @@ struct ProductivityProgressView: View {
         let date: Date
         let percentage: Double
         let segment: Int
+        let mode: ScoringMode
+    }
+
+    /// Graph lines switched on when the measure is "Both". Never empty.
+    @State private var visibleLines: Set<ScoringMode> = [.task, .priority]
+
+    /// The measures shown as numbers, in display order.
+    private var measuredModes: [ScoringMode] {
+        switch vm.progressMeasure {
+        case .task: [.task]
+        case .priority: [.priority]
+        case .both: [.task, .priority]
+        }
+    }
+
+    /// The measures drawn on the graph.
+    private var chartedModes: [ScoringMode] {
+        vm.progressMeasure == .both ? measuredModes.filter(visibleLines.contains) : measuredModes
+    }
+
+    private func color(_ mode: ScoringMode) -> Color {
+        mode == .task ? .accentColor : .goalsLime
+    }
+
+    /// Switching off the only visible line switches the other one on, so the graph is never empty.
+    private func toggleLine(_ mode: ScoringMode) {
+        if visibleLines.contains(mode) {
+            visibleLines.remove(mode)
+            if visibleLines.isEmpty { visibleLines = Set(ScoringMode.allModes).subtracting([mode]) }
+        } else {
+            visibleLines.insert(mode)
+        }
     }
 
     var body: some View {
         let days = vm.progressDays(count: range)
-        let summary = ProgressSummary(days: days)
+        let scorings = Dictionary(uniqueKeysWithValues: measuredModes.map { ($0, vm.scoring($0)) })
         let selected = vm.progress(on: selectedDate ?? vm.today)
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
@@ -136,11 +168,25 @@ struct ProductivityProgressView: View {
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Completion rate").font(.headline).foregroundStyle(.secondary)
-                    Text(summary.percentage.map { String(format: "%.0f%%", $0) } ?? "—")
-                        .font(.system(size: 48, weight: .bold, design: .rounded)).monospacedDigit()
-                    Text("\(summary.completed) of \(summary.scheduled) scheduled activities completed")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                    HStack(alignment: .top, spacing: 24) {
+                        ForEach(measuredModes, id: \.self) { mode in
+                            let summary = ProgressSummary(days: days, scoring: scorings[mode]!)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(mode == .task ? "Task completion" : "Priority completion")
+                                    .font(.headline).foregroundStyle(.secondary)
+                                Text(summary.percentage.map { String(format: "%.0f%%", $0) } ?? "—")
+                                    .font(.system(size: measuredModes.count > 1 ? 40 : 48, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(measuredModes.count > 1 ? color(mode) : .primary)
+                                Text(mode == .task
+                                     ? "\(summary.completed) of \(summary.scheduled) activities completed"
+                                     : "\(summary.completed) of \(summary.scheduled) priority points earned")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
                     let onlyDays = rangeWeeks == 0 && rangeMonths == 0 && rangeYears == 0
                     Text("Across the last \(rangeDescription)\(onlyDays ? "" : " (\(range.formatted()) days)") · Today is still in progress")
                         .font(.caption).foregroundStyle(.secondary)
@@ -148,8 +194,25 @@ struct ProductivityProgressView: View {
 
                 VStack(alignment: .leading, spacing: 16) {
                     Text("Daily completion").font(.headline)
-                    if days.contains(where: { $0.percentage != nil }) {
-                        completionChart(days)
+                    if vm.progressMeasure == .both {
+                        HStack(spacing: 10) {
+                            ForEach(measuredModes, id: \.self) { mode in
+                                let isOn = visibleLines.contains(mode)
+                                Button { withAnimation(.snappy) { toggleLine(mode) } } label: {
+                                    Label(mode.shortTitle, systemImage: isOn ? "checkmark.circle.fill" : "circle")
+                                        .font(.subheadline.weight(.semibold))
+                                        .padding(.horizontal, 12).padding(.vertical, 6)
+                                        .foregroundStyle(isOn ? Color.white : color(mode))
+                                        .background(Capsule().fill(isOn ? color(mode) : color(mode).opacity(0.12)))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("\(mode.shortTitle) line")
+                                .accessibilityValue(isOn ? "Shown" : "Hidden")
+                            }
+                        }
+                    }
+                    if chartedModes.contains(where: { mode in days.contains { $0.percentage(using: scorings[mode]!) != nil } }) {
+                        completionChart(days, scorings: scorings)
                         Text("Touch the graph to inspect a day.").font(.caption).foregroundStyle(.secondary)
                     } else {
                         ContentUnavailableView("No progress to chart yet", systemImage: "chart.xyaxis.line",
@@ -165,7 +228,7 @@ struct ProductivityProgressView: View {
                         } label: { Label("Find a Day", systemImage: "magnifyingglass") }
                         .font(.subheadline)
                     }
-                    selectedDay(selected)
+                    selectedDay(selected, scorings: scorings)
                     if !days.contains(where: { $0.id == selected.id }) {
                         Text("This date is outside the graph's selected range.")
                             .font(.caption).foregroundStyle(.secondary)
@@ -174,12 +237,6 @@ struct ProductivityProgressView: View {
                 .padding(20)
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("How it's calculated").font(.subheadline.weight(.semibold))
-                    Text("Completed activities ÷ scheduled activities × 100. Each activity counts equally. Activities that didn't fit are excluded. The period total combines activity counts across recorded days.")
-                    Text("Gaps mean no activities, an unresolved schedule, or no recorded data. Future dates are excluded. Past results are saved so later changes to your activity bank don't erase your progress.")
-                }
-                .font(.footnote).foregroundStyle(.secondary)
 
 
             }
@@ -259,8 +316,8 @@ struct ProductivityProgressView: View {
         }
     }
 
-    private func completionChart(_ days: [ProgressDay]) -> some View {
-        let points = plotPoints(days)
+    private func completionChart(_ days: [ProgressDay], scorings: [ScoringMode: ProgressScoring]) -> some View {
+        let points = chartedModes.flatMap { plotPoints(days, scoring: scorings[$0]!) }
         let first = days.first!.date
         // About 5 labels across the axis for any range; every day for a week or less.
         let tickSpacing = range <= 7 ? 1 : max(1, Int((Double(range) / 5).rounded(.up)))
@@ -272,11 +329,11 @@ struct ProductivityProgressView: View {
             ForEach(points) { point in
                 LineMark(x: .value("Date", point.date, unit: .day),
                          y: .value("Completed", point.percentage),
-                         series: .value("Recorded stretch", point.segment))
-                    .foregroundStyle(Color.accentColor).lineStyle(StrokeStyle(lineWidth: 2.5))
+                         series: .value("Recorded stretch", "\(point.mode.shortTitle)-\(point.segment)"))
+                    .foregroundStyle(color(point.mode)).lineStyle(StrokeStyle(lineWidth: 2.5))
                 PointMark(x: .value("Date", point.date, unit: .day), y: .value("Completed", point.percentage))
-                    .foregroundStyle(Color.accentColor).symbolSize(showsDots ? (range <= 7 ? 45 : 20) : 0)
-                    .accessibilityLabel(point.date.formatted(date: .abbreviated, time: .omitted))
+                    .foregroundStyle(color(point.mode)).symbolSize(showsDots ? (range <= 7 ? 45 : 20) : 0)
+                    .accessibilityLabel("\(point.mode.shortTitle), \(point.date.formatted(date: .abbreviated, time: .omitted))")
                     .accessibilityValue(String(format: "%.0f percent completed", point.percentage))
             }
             if let selectedDate, days.contains(where: { calendar.isDate($0.date, inSameDayAs: selectedDate) }) {
@@ -306,32 +363,40 @@ struct ProductivityProgressView: View {
         .frame(height: 240)
     }
 
-    private func plotPoints(_ days: [ProgressDay]) -> [PlotPoint] {
+    private func plotPoints(_ days: [ProgressDay], scoring: ProgressScoring) -> [PlotPoint] {
         var segment = 0
         return days.compactMap { day in
-            guard let percentage = day.percentage else { segment += 1; return nil }
-            return PlotPoint(id: day.id, date: day.date, percentage: percentage, segment: segment)
+            guard let percentage = day.percentage(using: scoring) else { segment += 1; return nil }
+            return PlotPoint(id: "\(scoring.mode.shortTitle)-\(day.id)", date: day.date, percentage: percentage,
+                             segment: segment, mode: scoring.mode)
         }
     }
 
-    private func selectedDay(_ day: ProgressDay) -> some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(day.date.formatted(date: .abbreviated, time: .omitted)).font(.subheadline.weight(.semibold))
-                Text(dayDescription(day)).font(.caption).foregroundStyle(.secondary)
+    private func selectedDay(_ day: ProgressDay, scorings: [ScoringMode: ProgressScoring]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(day.date.formatted(date: .abbreviated, time: .omitted)).font(.subheadline.weight(.semibold))
+            ForEach(measuredModes, id: \.self) { mode in
+                HStack(alignment: .firstTextBaseline) {
+                    Text(dayDescription(day, scoring: scorings[mode]!)).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Text(day.percentage(using: scorings[mode]!).map { String(format: "%.0f%%", $0) } ?? "—")
+                        .font(.title2.bold()).monospacedDigit()
+                        .foregroundStyle(measuredModes.count > 1 ? color(mode) : .primary)
+                }
             }
-            Spacer()
-            Text(day.percentage.map { String(format: "%.0f%%", $0) } ?? "—").font(.title2.bold()).monospacedDigit()
         }
         .padding(.top, 8)
         .accessibilityElement(children: .combine)
     }
 
-    private func dayDescription(_ day: ProgressDay) -> String {
+    private func dayDescription(_ day: ProgressDay, scoring: ProgressScoring) -> String {
         guard let result = day.result else { return "No recorded data" }
         if result.hasConflict { return "Schedule needs attention" }
         if result.scheduledCount == 0 { return "No scheduled activities" }
         let suffix = calendar.isDate(day.date, inSameDayAs: vm.today) ? " · In progress" : ""
+        if scoring.mode == .priority {
+            return "\(scoring.completedPoints(result)) of \(scoring.scheduledPoints(result)) points\(suffix)"
+        }
         return "\(result.completedCount) of \(result.scheduledCount) completed\(suffix)"
     }
 }
