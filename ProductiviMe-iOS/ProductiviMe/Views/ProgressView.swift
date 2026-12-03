@@ -3,8 +3,16 @@ import Charts
 
 struct ProductivityProgressView: View {
     @ObservedObject var vm: AppViewModel
-    @State private var range = 7
+    /// Picker selection: 7, 30, or `customTag`.
+    @State private var rangeChoice = 7
+    /// The user's custom number of days. Saved on the device, so it survives
+    /// switching tabs, leaving the app, and force-quitting it.
+    @AppStorage("progressCustomDays") private var customDays = 90
     @State private var selectedDate: Date?
+    private static let customTag = -1
+    private static let customDayLimit = 1...365
+    /// The number of days the graph and summary cover.
+    private var range: Int { rangeChoice == Self.customTag ? customDays : rangeChoice }
     @State private var showingDateSearch = false
     @State private var lookupDate = Date()
     private let calendar = Calendar.autoupdatingCurrent
@@ -22,12 +30,33 @@ struct ProductivityProgressView: View {
         let selected = vm.progress(on: selectedDate ?? vm.today)
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                Picker("Time range", selection: $range) {
+                Picker("Time range", selection: $rangeChoice) {
                     Text("7 Days").tag(7)
                     Text("30 Days").tag(30)
-                    Text("90 Days").tag(90)
+                    Text("Custom").tag(Self.customTag)
                 }
                 .pickerStyle(.segmented)
+
+                if rangeChoice == Self.customTag {
+                    HStack(spacing: 12) {
+                        Text("Number of days").font(.subheadline.weight(.semibold))
+                        Spacer()
+                        TextField("Days", value: Binding(
+                            get: { customDays },
+                            set: { customDays = min(max($0, Self.customDayLimit.lowerBound), Self.customDayLimit.upperBound) }
+                        ), format: .number)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.center)
+                            .frame(width: 64)
+                            .padding(.vertical, 6)
+                            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8))
+                            .accessibilityLabel("Number of days")
+                        Stepper("Number of days", value: $customDays, in: Self.customDayLimit)
+                            .labelsHidden()
+                    }
+                    .padding(14)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                }
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Completion rate").font(.headline).foregroundStyle(.secondary)
@@ -82,6 +111,14 @@ struct ProductivityProgressView: View {
         .navigationTitle("Progress")
         .onAppear { vm.refreshIfNeeded() }
         .onChange(of: range) { _, _ in selectedDate = nil }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+            }
+        }
         .sheet(isPresented: $showingDateSearch) {
             NavigationStack {
                 ScrollView {
@@ -115,7 +152,8 @@ struct ProductivityProgressView: View {
     private func completionChart(_ days: [ProgressDay]) -> some View {
         let points = plotPoints(days)
         let first = days.first!.date
-        let tickSpacing = range == 7 ? 1 : (range == 30 ? 7 : 15)
+        // About 6 labels across the axis for any range; every day for a week or less.
+        let tickSpacing = range <= 7 ? 1 : (range == 30 ? 7 : max(1, Int((Double(range) / 6).rounded(.up))))
         let ticks = days.enumerated().compactMap { index, day in index % tickSpacing == 0 ? day.date : nil }
         let end = calendar.date(byAdding: .day, value: 1, to: days.last!.date)!
         return Chart {
@@ -125,7 +163,7 @@ struct ProductivityProgressView: View {
                          series: .value("Recorded stretch", point.segment))
                     .foregroundStyle(Color.accentColor).lineStyle(StrokeStyle(lineWidth: 2.5))
                 PointMark(x: .value("Date", point.date, unit: .day), y: .value("Completed", point.percentage))
-                    .foregroundStyle(Color.accentColor).symbolSize(range == 7 ? 45 : 20)
+                    .foregroundStyle(Color.accentColor).symbolSize(range <= 7 ? 45 : 20)
                     .accessibilityLabel(point.date.formatted(date: .abbreviated, time: .omitted))
                     .accessibilityValue(String(format: "%.0f percent completed", point.percentage))
             }
@@ -148,7 +186,7 @@ struct ProductivityProgressView: View {
         }
         .chartXAxis {
             AxisMarks(values: ticks) { _ in
-                AxisValueLabel(format: range == 7 ? .dateTime.weekday(.abbreviated) : .dateTime.month(.abbreviated).day())
+                AxisValueLabel(format: range <= 7 ? .dateTime.weekday(.abbreviated) : .dateTime.month(.abbreviated).day())
             }
         }
         .frame(height: 240)
