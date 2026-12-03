@@ -18,6 +18,7 @@ struct GoalsView: View {
                 .listRowBackground(Color.clear)
             }
             ForEach(vm.goals) { goal in
+                Section {
                 NavigationLink(value: AppRoute.goal(goal.id)) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(goal.title).font(.headline)
@@ -36,7 +37,7 @@ struct GoalsView: View {
                             Text("Set a productivity target to start tracking").font(.subheadline).foregroundStyle(.secondary)
                         }
                         if !goal.incentive.isEmpty {
-                            Label(goal.incentive, systemImage: "gift").font(.caption).foregroundStyle(.secondary)
+                            Label(goal.incentive, systemImage: "gift").font(.caption.weight(.semibold)).foregroundStyle(Color.goalsYellow)
                         }
                     }
                     .padding(.vertical, 6)
@@ -45,13 +46,35 @@ struct GoalsView: View {
                     Button("Delete", role: .destructive) { vm.deleteGoal(id: goal.id) }
                     Button("Edit") { editingGoal = goal }
                 }
+                .listRowBackground(
+                    RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        .fill(Color(.secondarySystemGroupedBackground))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                                .strokeBorder(Color.goalsLime, lineWidth: 2.5)
+                        )
+                        .shadow(color: .black.opacity(0.08), radius: 6, y: 3)
+                )
+                }
             }
         }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(16)
+        .scrollContentBackground(.hidden)
+        .background(Color(.systemBackground).ignoresSafeArea())
         .navigationTitle("Goals")
         .onAppear { vm.refreshIfNeeded() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { editingGoal = newGoal() } label: { Label("New Goal", systemImage: "plus") }
+                Button { editingGoal = newGoal() } label: {
+                    Image(systemName: "plus")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Color.black)
+                        .accessibilityLabel("New Goal")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.goalsLime)
+                .foregroundStyle(Color.black)
             }
         }
         .sheet(item: $editingGoal) { GoalEditor(vm: vm, goal: $0) }
@@ -113,15 +136,6 @@ struct GoalDetailView: View {
                                 Label(goal.incentive, systemImage: "gift")
                             }
                         }
-                        Section("How this is calculated") {
-                            Text("Completion rate = completed occurrences ÷ scheduled occurrences × 100, using only this goal's activities. Each occurrence counts equally. Days without a matching activity do not count as failures.")
-                            Text("The remaining estimate includes all of today's scheduled occurrences plus upcoming recurrences and saved include/skip decisions. Future occurrences are planned estimates and may not all fit the final schedule. The estimate updates when plans or recorded results change.")
-                            Text("All-activity goals include new activities automatically. Selected-activity goals follow the chosen activities through renames; deleting one preserves recorded history but removes its future occurrences.")
-                            if progress.missingPastDays > 0 {
-                                Text("\(progress.missingPastDays) elapsed days have no usable result and are excluded. This includes unresolved schedules or missing history. Recorded days with no matching activities are simply rest days. Results may change if those days gain data.")
-                            }
-                        }
-                        .font(.footnote).foregroundStyle(.secondary)
                     } else {
                         Section {
                             Text("Choose a percentage and time period to turn this saved goal into a tracked productivity goal.")
@@ -383,6 +397,13 @@ private struct GoalActivityPicker: View {
             ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
         }
     }
+}
+
+extension Color {
+    /// Lime green matching the ✅ emoji.
+    static let goalsLime = Color(red: 0.37, green: 0.76, blue: 0.22)
+    /// Yellow matching the 🟡 emoji, used for goal rewards.
+    static let goalsYellow = Color(red: 0.85, green: 0.62, blue: 0.0)
 }
 
 private func goalPercent(_ value: Double) -> String {
