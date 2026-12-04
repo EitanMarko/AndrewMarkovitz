@@ -546,6 +546,9 @@ struct RegressionTests {
         let read = ActivityRecord(name: "Read", details: .flexible(duration: 60, value: 2, doToday: false), weekdays: Set(1...7))
         let call = ActivityRecord(name: "Call", details: .flexible(duration: 30, value: 6, doToday: false))
         check(vm.addActivity(gym) && vm.addActivity(read) && vm.addActivity(call), "Create optimize fixtures")
+        let savedCall = vm.catalog.first { $0.id == call.id }!
+        if vm.isSelected(savedCall, on: now) { vm.toggleSelection(of: savedCall, on: now) } // keep Call saved but off today
+        check(vm.isScheduleOptimal(on: now), "The optimizer's own layout is optimal; unused saved activities don't count")
         let before = vm.schedule(for: now)
         // A 1-hour day only fits one hour-long activity; the optimizer should pick Gym.
         let preview = vm.previewSchedule(for: now, start: 9 * 60, end: 10 * 60, activityIDs: [gym.id, read.id])
@@ -558,11 +561,77 @@ struct RegressionTests {
         let applied = vm.schedule(for: now)
         check(applied.start == 9 * 60 && applied.end == 11 * 60, "Applied hours become the day's hours")
         check(Set(applied.eligible.map(\.id)) == [gym.id, call.id], "Applied activities are exactly the chosen ones")
+        // 2 hours hold Gym + Call (15 pts); swapping in Read (60 min, priority 2) can't beat that.
+        check(vm.isScheduleOptimal(on: now), "Best use of the day's hours is optimal")
+        manualLayout()
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: now)!
         check(vm.schedule(for: tomorrow).eligible.contains { $0.id == read.id }, "Other days are unchanged")
         check(!vm.applySchedulePlan(on: now, start: 11 * 60, end: 9 * 60, activityIDs: [gym.id]), "Invalid hours are rejected")
         let reloaded = AppViewModel(defaults: defaults, calendar: calendar, now: { now })
         check(Set(reloaded.schedule(for: now).eligible.map(\.id)) == [gym.id, call.id], "Applied plan survives restart")
+    }
+
+    /// Hand-arranged days: moving, swapping, fitting new activities, and when Optimize appears.
+    static func manualLayout() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 11, day: 24, hour: 7))!
+        let defaults = MemoryDefaults()
+        let vm = AppViewModel(defaults: defaults, calendar: calendar, now: { now })
+        func flex(_ name: String, _ minutes: Int, _ priority: Int) -> ActivityRecord {
+            ActivityRecord(name: name, details: .flexible(duration: minutes, value: priority, doToday: false), weekdays: Set(1...7))
+        }
+        let a = flex("A", 60, 5), b = flex("B", 60, 5), c = flex("C", 60, 5)
+        check(vm.addActivity(a) && vm.addActivity(b) && vm.addActivity(c), "Create layout fixtures")
+        // Day 9:00–12:45 holds A, B, C (3 h) with 45 minutes spare.
+        check(vm.applySchedulePlan(on: now, start: 9 * 60, end: 12 * 60 + 45, activityIDs: [a.id, b.id, c.id]), "Set day")
+        check(!vm.hasManualLayout(on: now) && vm.isScheduleOptimal(on: now), "Fresh day uses the optimal layout")
+        func starts() -> [String: Int] {
+            var result: [String: Int] = [:]
+            for interval in vm.schedule(for: now).schedule?.intervals ?? [] {
+                for activity in interval.activities { result[activity.name] = try? TimeParser.parse(interval.start) }
+            }
+            return result
+        }
+        // Spread them out to 9:00, 10:15 and 11:30: three separate 15-minute gaps.
+        let ids = ["A": a.id, "B": b.id, "C": c.id]
+        let order = starts().filter { ids[$0.key] != nil }.sorted { $0.value < $1.value }.map { ids[$0.key]! }
+        check(order.count == 3, "All three are scheduled")
+        check(vm.moveActivity(id: order[2], toStart: 11 * 60 + 30, on: now), "Move the last activity")
+        check(vm.moveActivity(id: order[1], toStart: 10 * 60 + 15, on: now), "Move the middle activity")
+        let middle = order[1]
+        let lastID = order[2]
+        check(vm.hasManualLayout(on: now), "Moving switches to a hand-made layout")
+        check(!vm.moveActivity(id: middle, toStart: 9 * 60 + 30, on: now), "Overlapping moves are rejected")
+        check(!vm.moveActivity(id: lastID, toStart: 12 * 60, on: now), "Moves past the end of the day are rejected")
+        // A 45-minute activity has 45 free minutes in total but not in one piece.
+        let d = flex("D", 45, 4)
+        check(vm.addActivity(d, on: now), "Add D")
+        check(starts()["D"] == nil, "D doesn't fit the hand-made layout")
+        check(!vm.isScheduleOptimal(on: now), "Optimize appears when the optimizer could fit more")
+        // Swapping keeps the gap between the two activities.
+        let before = starts()
+        check(vm.swapActivities(a.id, c.id, on: now), "Swap two activities")
+        check(starts()["A"] == before["C"] && starts()["C"] == before["A"], "Equal-length swap exchanges start times")
+        // Drag out to the list, then back in.
+        check(vm.setAsideActivity(id: b.id, on: now) && starts()["B"] == nil, "Setting aside removes B from the schedule")
+        check(vm.schedule(for: now).eligible.contains { $0.id == b.id }, "B stays on the day's list")
+        check(vm.schedule(for: now).schedule?.intervals.flatMap(\.activities).contains { $0.name == "D" } == true,
+              "The freed hour lets D fit automatically")
+        check(starts()["B"] == nil, "Set-aside activities aren't placed automatically")
+        let dStart = starts()["D"]!
+        check(vm.replaceActivity(d.id, with: b.id, on: now), "Drag B onto D to swap it in")
+        check(starts()["B"] == dStart && starts()["D"] == nil, "B takes D's spot and D goes to the list")
+        let freeGap = vm.schedule(for: now).schedule!.intervals.first { $0.activities.isEmpty && $0.durationMinutes >= 45 }
+        if let freeGap, let gapStart = try? TimeParser.parse(freeGap.start) {
+            check(vm.moveActivity(id: d.id, toStart: gapStart, on: now), "Drag D from the list onto free time")
+        }
+        // Using the optimized schedule returns to the optimal layout and fits everything.
+        let all: Set<UUID> = [a.id, b.id, c.id, d.id]
+        check(vm.applySchedulePlan(on: now, start: 9 * 60, end: 12 * 60 + 45, activityIDs: all), "Apply optimized")
+        check(!vm.hasManualLayout(on: now) && starts()["D"] != nil && vm.isScheduleOptimal(on: now), "Optimal layout fits D")
+        let reloaded = AppViewModel(defaults: defaults, calendar: calendar, now: { now })
+        check(reloaded.isScheduleOptimal(on: now), "Layout survives restart")
     }
 
     static func priorityScoring() {

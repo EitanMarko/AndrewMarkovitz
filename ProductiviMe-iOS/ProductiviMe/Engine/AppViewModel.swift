@@ -34,6 +34,12 @@ final class AppViewModel: ObservableObject {
         var overrides: [UUID: ActivityRecord] = [:]
         var start: Int?
         var end: Int?
+        /// Start minute of each flexible activity the user arranged by hand. nil means
+        /// the day uses the optimizer's layout.
+        var placements: [UUID: Int]?
+        /// Activities the user dragged out of a hand-arranged schedule. They stay on the
+        /// day (in the "not scheduled" list) but aren't placed automatically.
+        var setAside: Set<UUID>?
     }
 
     struct DaySchedule {
@@ -329,7 +335,7 @@ final class AppViewModel: ObservableObject {
     func schedule(for date: Date) -> DaySchedule {
         let plan = dayPlans[dayKey(date)] ?? DayPlan()
         return buildSchedule(for: date, start: plan.start ?? activeStart, end: plan.end ?? activeEnd,
-                             including: { self.isSelected($0, on: date) })
+                             including: { self.isSelected($0, on: date) }, usePlacements: true)
     }
 
     /// What the scheduler would produce for `date` with different hours and activities.
@@ -349,6 +355,8 @@ final class AppViewModel: ObservableObject {
         let key = dayKey(date)
         dayPlans[key, default: DayPlan()].start = start
         dayPlans[key, default: DayPlan()].end = end
+        dayPlans[key, default: DayPlan()].placements = nil // back to the optimal layout
+        dayPlans[key, default: DayPlan()].setAside = nil
         for record in catalog {
             dayPlans[key, default: DayPlan()].selections[record.id] = activityIDs.contains(record.id)
         }
@@ -358,8 +366,206 @@ final class AppViewModel: ObservableObject {
         return true
     }
 
+    /// False when the optimizer, using the same hours and activities, would fit more
+    /// required activities or reach a higher priority total than the day's current
+    /// layout (for example after activities were moved by hand), or when the day's
+    /// schedule can't be built.
+    func isScheduleOptimal(on date: Date) -> Bool {
+        let current = schedule(for: date)
+        guard let now = current.schedule else { return false }
+        let best = previewSchedule(for: date, start: current.start, end: current.end,
+                                   activityIDs: Set(current.eligible.map(\.id)))
+        guard let bestResult = best.schedule else { return true }
+        func requiredCount(_ result: ScheduleResult) -> Int {
+            result.intervals.flatMap(\.activities).filter { !$0.isFixed && $0.value == nil }.count
+        }
+        if requiredCount(bestResult) > requiredCount(now) { return false }
+        return bestResult.totalValue <= now.totalValue
+    }
+
+    /// Whether the day uses a hand-made arrangement instead of the optimizer's layout.
+    func hasManualLayout(on date: Date) -> Bool { dayPlans[dayKey(date)]?.placements != nil }
+
+    /// Moves a flexible activity to start at `minute` (rounded to 5 minutes). Everything
+    /// else stays where it is. Returns false if it would overlap or leave the day's hours.
+    @discardableResult
+    func moveActivity(id: UUID, toStart minute: Int, on date: Date) -> Bool {
+        guard flexibleDuration(of: id, in: schedule(for: date)) != nil else { return false }
+        var positions = currentPlacements(on: date)
+        var aside = dayPlans[dayKey(date)]?.setAside ?? []
+        positions[id] = (minute / 5) * 5
+        aside.remove(id)
+        return savePlacements(positions, setAside: aside, on: date)
+    }
+
+    /// Whether a flexible activity currently has a place in the day's schedule.
+    func isScheduled(id: UUID, on date: Date) -> Bool { currentPlacements(on: date)[id] != nil }
+
+    /// Takes a flexible activity out of the schedule into the "not scheduled" list.
+    @discardableResult
+    func setAsideActivity(id: UUID, on date: Date) -> Bool {
+        guard flexibleDuration(of: id, in: schedule(for: date)) != nil else { return false }
+        var positions = currentPlacements(on: date)
+        var aside = dayPlans[dayKey(date)]?.setAside ?? []
+        positions[id] = nil
+        aside.insert(id)
+        return savePlacements(positions, setAside: aside, on: date)
+    }
+
+    /// Puts an unscheduled activity where a scheduled one starts, sending that one to
+    /// the "not scheduled" list. Returns false if the newcomer wouldn't fit there.
+    @discardableResult
+    func replaceActivity(_ scheduled: UUID, with incoming: UUID, on date: Date) -> Bool {
+        var positions = currentPlacements(on: date)
+        guard let start = positions[scheduled], positions[incoming] == nil,
+              flexibleDuration(of: incoming, in: schedule(for: date)) != nil else { return false }
+        var aside = dayPlans[dayKey(date)]?.setAside ?? []
+        positions[scheduled] = nil
+        positions[incoming] = start
+        aside.insert(scheduled)
+        aside.remove(incoming)
+        return savePlacements(positions, setAside: aside, on: date)
+    }
+
+    /// Swaps two flexible activities: the later one moves to where the earlier one
+    /// started, and the earlier one ends where the later one ended, keeping the gap
+    /// between them. Returns false if that would overlap something else.
+    @discardableResult
+    func swapActivities(_ first: UUID, _ second: UUID, on date: Date) -> Bool {
+        guard first != second else { return false }
+        var positions = currentPlacements(on: date)
+        let day = schedule(for: date)
+        guard let startA = positions[first], let startB = positions[second],
+              let durA = flexibleDuration(of: first, in: day), let durB = flexibleDuration(of: second, in: day)
+        else { return false }
+        let (earlier, later) = startA <= startB ? ((first, startA, durA), (second, startB, durB))
+                                                : ((second, startB, durB), (first, startA, durA))
+        let gap = later.1 - (earlier.1 + earlier.2)
+        positions[later.0] = earlier.1
+        positions[earlier.0] = earlier.1 + later.2 + gap
+        return savePlacements(positions, setAside: dayPlans[dayKey(date)]?.setAside ?? [], on: date)
+    }
+
+    /// Returns the day to the optimizer's layout.
+    func resetToOptimalLayout(on date: Date) {
+        dayPlans[dayKey(date)]?.placements = nil
+        dayPlans[dayKey(date)]?.setAside = nil
+        rebuildSchedule()
+        recordProgress(for: date)
+        save()
+    }
+
+    private func flexibleDuration(of id: UUID, in day: DaySchedule) -> Int? {
+        guard let record = day.eligible.first(where: { $0.id == id })?.record,
+              case .flexible(let duration, _, _) = record.details else { return nil }
+        return duration
+    }
+
+    /// Where every scheduled flexible activity starts right now.
+    private func currentPlacements(on date: Date) -> [UUID: Int] {
+        let day = schedule(for: date)
+        var result: [UUID: Int] = [:]
+        for interval in day.schedule?.intervals ?? [] {
+            for activity in interval.activities where !activity.isFixed {
+                if let entry = day.eligible.first(where: { $0.record.name == activity.name }),
+                   let start = try? TimeParser.parse(interval.start) {
+                    result[entry.id] = start
+                }
+            }
+        }
+        return result
+    }
+
+    /// Saves positions if none overlap each other, fixed activities, or the day's edges.
+    private func savePlacements(_ positions: [UUID: Int], setAside: Set<UUID>, on date: Date) -> Bool {
+        let day = schedule(for: date)
+        var blocks: [(Int, Int)] = []
+        for entry in day.eligible {
+            switch entry.record.details {
+            case .set(let s, let e): blocks.append((s, e))
+            case .flexible(let duration, _, _):
+                if let start = positions[entry.id] { blocks.append((start, start + duration)) }
+            }
+        }
+        blocks.sort { $0.0 < $1.0 }
+        guard blocks.allSatisfy({ $0.0 >= day.start && $0.1 <= day.end }) else { return false }
+        for index in blocks.indices.dropFirst() where blocks[index].0 < blocks[index - 1].1 { return false }
+        refreshIfNeeded()
+        dayPlans[dayKey(date), default: DayPlan()].placements = positions
+        dayPlans[dayKey(date), default: DayPlan()].setAside = setAside
+        rebuildSchedule()
+        recordProgress(for: date)
+        save()
+        return true
+    }
+
+    /// Builds a schedule that keeps hand-placed activities where they are. Activities
+    /// without a valid position go into the earliest gap that fits (required first,
+    /// then higher priority); anything that can't fit is left out.
+    private func manualSchedule(_ eligible: [EligibleActivity], start: Int, end: Int,
+                                placements: [UUID: Int], setAside: Set<UUID>) -> ScheduleResult {
+        var taken: [(Int, Int)] = []
+        var intervals: [ScheduleResult.ScheduledInterval] = []
+        var totalValue = 0
+        func overlaps(_ s: Int, _ e: Int) -> Bool { taken.contains { s < $0.1 && e > $0.0 } }
+        func add(_ name: String, _ s: Int, _ e: Int, value: Int?, fixed: Bool) {
+            taken.append((s, e))
+            intervals.append(.init(start: TimeParser.toString(s), end: TimeParser.toString(e), durationMinutes: e - s,
+                                   activities: [.init(name: name, durationMinutes: e - s, value: value, isFixed: fixed)]))
+            if !fixed { totalValue += value ?? 0 }
+        }
+        for entry in eligible {
+            if case .set(let s, let e) = entry.record.details { add(entry.record.name, s, e, value: nil, fixed: true) }
+        }
+        typealias Flex = (entry: EligibleActivity, duration: Int, value: Int?)
+        let flexible: [Flex] = eligible.compactMap { entry in
+            guard case .flexible(let duration, let value, let required) = entry.record.details else { return nil }
+            return (entry, duration, required ? nil : (value ?? 5))
+        }
+        var unplaced: [Flex] = []
+        for item in flexible.sorted(by: { (placements[$0.entry.id] ?? .max) < (placements[$1.entry.id] ?? .max) }) {
+            if let s = placements[item.entry.id], s >= start, s + item.duration <= end, !overlaps(s, s + item.duration) {
+                add(item.entry.record.name, s, s + item.duration, value: item.value, fixed: false)
+            } else if !setAside.contains(item.entry.id) {
+                unplaced.append(item)
+            }
+        }
+        unplaced.sort {
+            if ($0.value == nil) != ($1.value == nil) { return $0.value == nil }
+            if ($0.value ?? 0) != ($1.value ?? 0) { return ($0.value ?? 0) > ($1.value ?? 0) }
+            return $0.entry.record.name < $1.entry.record.name
+        }
+        for item in unplaced {
+            var cursor = start
+            while cursor + item.duration <= end {
+                if let blocker = taken.filter({ cursor < $0.1 && cursor + item.duration > $0.0 }).map(\.1).max() {
+                    cursor = blocker
+                } else {
+                    add(item.entry.record.name, cursor, cursor + item.duration, value: item.value, fixed: false)
+                    break
+                }
+            }
+        }
+        // Free time between activities.
+        var cursor = start
+        for block in taken.sorted(by: { $0.0 < $1.0 }) {
+            if block.0 > cursor {
+                intervals.append(.init(start: TimeParser.toString(cursor), end: TimeParser.toString(block.0),
+                                       durationMinutes: block.0 - cursor, activities: []))
+            }
+            cursor = max(cursor, block.1)
+        }
+        if cursor < end {
+            intervals.append(.init(start: TimeParser.toString(cursor), end: TimeParser.toString(end),
+                                   durationMinutes: end - cursor, activities: []))
+        }
+        intervals.sort { ((try? TimeParser.parse($0.start)) ?? 0) < ((try? TimeParser.parse($1.start)) ?? 0) }
+        return ScheduleResult(intervals: intervals, totalValue: totalValue)
+    }
+
     private func buildSchedule(for date: Date, start: Int, end: Int,
-                               including isIncluded: (ActivityRecord) -> Bool) -> DaySchedule {
+                               including isIncluded: (ActivityRecord) -> Bool,
+                               usePlacements: Bool = false) -> DaySchedule {
         let plan = dayPlans[dayKey(date)] ?? DayPlan()
         let entries = catalog.filter(isIncluded)
             .sorted { $0.id.uuidString < $1.id.uuidString }.map {
@@ -376,7 +582,12 @@ final class AppViewModel: ObservableObject {
                 result.error = "Resolve the activities below or change this day's hours to generate its schedule."
                 return result
             }
-            result.schedule = try engine.generateSchedule()
+            if usePlacements, let placements = plan.placements {
+                result.schedule = manualSchedule(result.eligible, start: start, end: end, placements: placements,
+                                                 setAside: plan.setAside ?? [])
+            } else {
+                result.schedule = try engine.generateSchedule()
+            }
         } catch { result.error = error.localizedDescription }
         return result
     }

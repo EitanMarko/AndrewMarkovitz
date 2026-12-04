@@ -11,6 +11,8 @@ struct OptimizeScheduleView: View {
     @State private var end: Int
     @State private var selectedIDs: Set<UUID>
     @State private var showingComparison = false
+    /// Whether the day-hours dropdown is open. Starts closed, showing the hours.
+    @State private var hoursExpanded = false
 
     init(vm: AppViewModel, date: Date) {
         self.vm = vm
@@ -18,7 +20,7 @@ struct OptimizeScheduleView: View {
         let day = vm.schedule(for: date)
         _start = State(initialValue: day.start)
         _end = State(initialValue: day.end)
-        // Start from what's on the day now.
+        // Start from exactly the activities on the day now; the user adds or removes from there.
         _selectedIDs = State(initialValue: Set(day.eligible.map(\.id)))
     }
 
@@ -26,9 +28,28 @@ struct OptimizeScheduleView: View {
         NavigationStack {
             Form {
                 Section {
-                    TimeWheelPicker(title: "Start of day", minutes: $start)
-                    TimeWheelPicker(title: "End of day", minutes: $end)
-                } header: { Text("Day hours") } footer: {
+                    Button {
+                        withAnimation(.snappy) { hoursExpanded.toggle() }
+                    } label: {
+                        HStack {
+                            Text("Day Hours").foregroundStyle(.primary)
+                            Spacer()
+                            Text("\(TimeParser.toString(start)) – \(TimeParser.toString(end))")
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.down")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .rotationEffect(.degrees(hoursExpanded ? 180 : 0))
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(hoursExpanded ? "Hides the hour pickers" : "Shows the hour pickers")
+                    if hoursExpanded {
+                        TimeWheelPicker(title: "Start of day", minutes: $start)
+                        TimeWheelPicker(title: "End of day", minutes: $end)
+                    }
+                } footer: {
                     if end <= start { Text("The end of the day must be after the start.").foregroundStyle(.orange) }
                 }
 
@@ -48,11 +69,15 @@ struct OptimizeScheduleView: View {
                     } label: {
                         Text("Generate Optimal Schedule")
                             .font(.headline)
-                            .foregroundStyle(Color.black)
+                            .foregroundStyle(Color.red.opacity(canGenerate ? 1 : 0.35))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                            .padding(.vertical, 14)
+                            .background(Capsule().fill(Color.white))
+                            .overlay(Capsule().strokeBorder(Color.red.opacity(canGenerate ? 1 : 0.35), lineWidth: 2))
                     }
-                    .listRowBackground(Color.goalsLime.opacity(canGenerate ? 1 : 0.4))
+                    .buttonStyle(.plain)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
                     .disabled(!canGenerate)
                 }
             }
@@ -61,6 +86,7 @@ struct OptimizeScheduleView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
+            .tint(.red)
             .navigationDestination(isPresented: $showingComparison) {
                 ScheduleComparisonView(vm: vm, date: date, start: start, end: end, activityIDs: selectedIDs) {
                     dismiss()
@@ -137,6 +163,60 @@ private struct ScheduleComparisonView: View {
     var body: some View {
         let current = vm.schedule(for: date)
         let optimized = vm.previewSchedule(for: date, start: start, end: end, activityIDs: activityIDs)
+        if Self.isAlreadyOptimal(current: current, optimized: optimized) {
+            alreadyOptimalMessage
+        } else {
+            comparison(current: current, optimized: optimized)
+        }
+    }
+
+    /// The current schedule is already optimal when, for the same hours, the optimizer
+    /// would schedule exactly the activities that are scheduled now.
+    static func isAlreadyOptimal(current: AppViewModel.DaySchedule, optimized: AppViewModel.DaySchedule) -> Bool {
+        guard let now = current.schedule, let best = optimized.schedule else { return false }
+        func names(_ result: ScheduleResult) -> Set<String> { Set(result.intervals.flatMap { $0.activities.map(\.name) }) }
+        return current.start == optimized.start && current.end == optimized.end
+            && names(now) == names(best) && now.totalValue >= best.totalValue
+    }
+
+    private var alreadyOptimalMessage: some View {
+        VStack(spacing: 16) {
+            Spacer()
+            Image(systemName: "checkmark.seal.fill")
+                .font(.system(size: 64))
+                .foregroundStyle(Color.goalsLime)
+                .accessibilityHidden(true)
+            Text("Your current schedule is optimal!")
+                .font(.title2.bold())
+                .foregroundStyle(Color.goalsLime)
+                .multilineTextAlignment(.center)
+            Text("For all selected activities, your current schedule maximizes the potential value of your day.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: onApplied) {
+                Text("Return to Schedule")
+                    .font(.headline)
+                    .foregroundStyle(Color.red)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(Capsule().fill(Color.white))
+                    .overlay(Capsule().strokeBorder(Color.red, lineWidth: 2))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 8)
+            Spacer()
+            Spacer()
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("Optimize Schedule")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func comparison(current: AppViewModel.DaySchedule, optimized: AppViewModel.DaySchedule) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Tap a schedule to use it for \(date.formatted(date: .abbreviated, time: .omitted)).")

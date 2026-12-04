@@ -34,15 +34,19 @@ struct DayScheduleView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     dateHeader(day).id("scheduleTop")
+                    // Only offered when saved activities could make this day more valuable.
+                    if !vm.isScheduleOptimal(on: date) {
                     Button { showingOptimize = true } label: {
-                        Label("Optimize Schedule", systemImage: "wand.and.stars")
+                        Text("Optimize Schedule")
                             .font(.headline)
-                            .foregroundStyle(Color.black)
+                            .foregroundStyle(Color.red)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
-                            .background(Capsule().fill(Color.goalsLime))
+                            .background(Capsule().fill(Color.white))
+                            .overlay(Capsule().strokeBorder(Color.red, lineWidth: 2))
                     }
                     .buttonStyle(.plain)
+                    }
                     if let error = day.error { conflicts(day, error: error) }
                     if let schedule = day.schedule {
                         VStack(spacing: 0) {
@@ -52,16 +56,33 @@ struct DayScheduleView: View {
                         }
                         let scheduledNames = Set(schedule.intervals.flatMap { $0.activities.map(\.name) })
                         let unscheduled = day.eligible.filter { !scheduledNames.contains($0.record.name) }
-                        if !unscheduled.isEmpty {
-                            VStack(alignment: .leading, spacing: 12) {
-                                Text("Didn't fit this day").font(.headline)
-                                ForEach(unscheduled) { entry in
-                                    Button { editing = entry.record } label: {
-                                        LabeledContent(entry.record.name, value: entry.record.detailText)
-                                    }
-                                }
+                        // Always shown so scheduled activities can be dragged out into it.
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Not in this day's schedule").font(.headline)
+                            if unscheduled.isEmpty {
+                                Text("Drag a flexible activity here to take it out of the schedule.")
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
-                            .padding().background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+                            ForEach(unscheduled) { entry in
+                                let isFlexible: Bool = { if case .flexible = entry.record.details { return true }; return false }()
+                                Button { editing = entry.record } label: {
+                                    LabeledContent(entry.record.name, value: entry.record.detailText)
+                                        .contentShape(Rectangle())
+                                }
+                                .modifier(ActivityDragDrop(enabled: isFlexible, id: entry.id, acceptsDrops: false) { _ in false })
+                            }
+                            if !unscheduled.isEmpty {
+                                Text("Drag one onto free time or onto a scheduled activity to put it in the schedule.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding().background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+                        .contentShape(RoundedRectangle(cornerRadius: 16))
+                        .dropDestination(for: String.self) { items, _ in
+                            guard let id = items.first.flatMap(UUID.init(uuidString:)),
+                                  vm.isScheduled(id: id, on: date) else { return false }
+                            return vm.setAsideActivity(id: id, on: date)
                         }
                     }
                     HStack {
@@ -70,7 +91,7 @@ struct DayScheduleView: View {
                         Button("Choose Saved") { showingLibrary = true }
                     }
                     .font(.subheadline.weight(.semibold))
-                    Text("Tap an activity to edit it. Changes apply only to this date unless you choose Saved activity.")
+                    Text("Tap an activity to edit it. Press and hold a flexible activity to drag it: onto another activity to swap, onto free time to move it, or into the list below to take it out. Changes apply only to this date unless you choose Saved activity.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .padding(16)
@@ -172,6 +193,15 @@ struct DayScheduleView: View {
                 .padding(12).foregroundStyle(color)
                 .frame(minHeight: max(82, min(CGFloat(interval.durationMinutes) * 1.4, 180)))
                 .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 10))
+                // Flexible activities can be dragged onto another flexible activity (swap)
+                // or onto free time (move there). Fixed-time activities stay put.
+                .modifier(ActivityDragDrop(enabled: !activity.isFixed, id: entry.id) { droppedID in
+                    // A scheduled activity swaps places; one from the list takes this spot.
+                    vm.isScheduled(id: droppedID, on: date)
+                        ? vm.swapActivities(droppedID, entry.id, on: date)
+                        : vm.replaceActivity(entry.id, with: droppedID, on: date)
+                })
                 .contextMenu {
                     Button("Edit This Activity", systemImage: "pencil") { editing = entry.record }
                     Button("Remove from This Day", systemImage: "calendar.badge.minus") { vm.toggleSelection(of: entry.record, on: date) }
@@ -186,6 +216,12 @@ struct DayScheduleView: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
                 .padding(.top, 12)
+                .contentShape(Rectangle())
+                .dropDestination(for: String.self) { items, _ in
+                    guard let id = items.first.flatMap(UUID.init(uuidString:)),
+                          let gapStart = try? TimeParser.parse(interval.start) else { return false }
+                    return vm.moveActivity(id: id, toStart: gapStart, on: date)
+                }
             }
         }
         .padding(.bottom, 8)
@@ -293,6 +329,29 @@ private struct DayHoursSheet: View {
             .alert("Couldn't Save Hours", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK") { error = nil }
             } message: { Text(error ?? "") }
+        }
+    }
+}
+
+/// Makes a flexible activity box draggable and a drop target for swapping.
+private struct ActivityDragDrop: ViewModifier {
+    let enabled: Bool
+    let id: UUID
+    var acceptsDrops = true
+    let onDrop: (UUID) -> Bool
+
+    func body(content: Content) -> some View {
+        if enabled && acceptsDrops {
+            content
+                .draggable(id.uuidString)
+                .dropDestination(for: String.self) { items, _ in
+                    guard let dropped = items.first.flatMap(UUID.init(uuidString:)), dropped != id else { return false }
+                    return onDrop(dropped)
+                }
+        } else if enabled {
+            content.draggable(id.uuidString)
+        } else {
+            content
         }
     }
 }
