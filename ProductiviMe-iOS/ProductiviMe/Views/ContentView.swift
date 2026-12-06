@@ -1,11 +1,12 @@
 import SwiftUI
+import AppIntents
 import Combine
 
 enum AppTab: Hashable { case home, schedule, progress }
 enum AppRoute: Hashable { case dayHours, activities, settings, trackingSettings, calendar, goals, goal(UUID), day(Date) }
 
 struct ContentView: View {
-    @StateObject private var vm = AppViewModel()
+    @StateObject private var vm = AppViewModel.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab = AppTab.home
     // Paths belong to the tab container, not to a page that can disappear.
@@ -40,6 +41,8 @@ struct ContentView: View {
             if phase == .active { vm.refreshToday() }
         }
         .onReceive(dayCheck) { _ in vm.refreshIfNeeded() }
+        // Lets Siri recognize saved activity names, e.g. "Mark Workout done in ProductiviMe".
+        .onReceive(vm.$catalog) { _ in ProductiviMeShortcuts.updateAppShortcutParameters() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             vm.refreshToday()
         }

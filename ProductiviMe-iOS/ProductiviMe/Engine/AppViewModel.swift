@@ -2,6 +2,10 @@ import Foundation
 import Combine
 
 final class AppViewModel: ObservableObject {
+    /// The app's one copy of its data. The screens and Siri both use it, so a change
+    /// made through Siri shows up on screen right away.
+    static let shared = AppViewModel()
+
     @Published var dayStartMinutes = 8 * 60
     @Published var dayEndMinutes = 18 * 60
     @Published private(set) var catalog: [ActivityRecord] = []
