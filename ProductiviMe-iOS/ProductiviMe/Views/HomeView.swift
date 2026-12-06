@@ -20,7 +20,7 @@ struct HomeView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(context.date.formatted(.dateTime.weekday(.wide).month(.wide).day()))
                                 .font(.subheadline).foregroundStyle(.secondary)
-                            Text(context.date, format: .dateTime.hour().minute().second())
+                            Text(clockText(context.date))
                                 .font(.system(.largeTitle, design: .rounded, weight: .medium))
                                 .monospacedDigit()
                                 .contentTransition(.numericText())
@@ -54,19 +54,27 @@ struct HomeView: View {
         .onAppear { vm.refreshIfNeeded() }
     }
 
+    /// The live clock, in 12- or 24-hour time as chosen in Settings.
+    private func clockText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = vm.uses24HourTime ? "H:mm:ss" : "h:mm:ss a"
+        return formatter.string(from: date)
+    }
+
     private func currentActivity(_ status: AppViewModel.CurrentScheduleStatus) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Label("RIGHT NOW", systemImage: "clock").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             switch status {
             case .activity(let name, let start, let end, let completed):
                 Text(name).font(.title2.bold())
-                Text("\(start) – \(end)").font(.subheadline).foregroundStyle(.secondary)
+                Text("\(vm.time(start)) – \(vm.time(end))").font(.subheadline).foregroundStyle(.secondary)
                 if completed { Label("Completed", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green) }
             case .freeTime(let end):
                 Text("Free time").font(.title2.bold())
-                Text("Nothing scheduled until \(end).").font(.subheadline).foregroundStyle(.secondary)
+                Text("Nothing scheduled until \(vm.time(end)).").font(.subheadline).foregroundStyle(.secondary)
             case .beforeDay(let start):
-                Text("Your day starts at \(start)").font(.title2.bold())
+                Text("Your day starts at \(vm.time(start))").font(.title2.bold())
                 Text("Enjoy the time before your day begins.").font(.subheadline).foregroundStyle(.secondary)
             case .dayEnded:
                 Text("Your scheduled day is over").font(.title2.bold())

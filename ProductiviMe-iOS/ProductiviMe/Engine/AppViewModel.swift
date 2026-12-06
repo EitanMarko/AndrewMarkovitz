@@ -17,6 +17,8 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var progressMeasure: ProgressMeasure = .task
     /// Points a required or fixed-time activity is worth in Priority Percentage (Settings, 0–10).
     @Published private(set) var requiredActivityPoints = 10
+    /// 12-hour time (with AM/PM) unless the user picks 24-hour time in Settings.
+    @Published private(set) var uses24HourTime = false
 
     private let defaults: UserDefaults
     private let now: () -> Date
@@ -72,6 +74,7 @@ final class AppViewModel: ObservableObject {
         var progressHistory: [String: DailyProgress]?
         var progressMeasure: ProgressMeasure?
         var requiredActivityPoints: Int?
+        var uses24HourTime: Bool?
     }
 
     init(defaults: UserDefaults = .standard, calendar: Calendar = .autoupdatingCurrent,
@@ -88,6 +91,7 @@ final class AppViewModel: ObservableObject {
                 goals = saved.goals ?? []
                 progressMeasure = saved.progressMeasure ?? .task
                 requiredActivityPoints = min(max(saved.requiredActivityPoints ?? 10, 0), 10)
+                uses24HourTime = saved.uses24HourTime ?? false
                 catalog = saved.catalog
                 customOrder = saved.customOrder
                 dayStartMinutes = saved.dayStart
@@ -120,8 +124,20 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    var activeDayRange: String {
-        "\(TimeParser.toString(activeStart)) – \(TimeParser.toString(activeEnd))"
+    var activeDayRange: String { timeRange(activeStart, activeEnd) }
+
+    /// A time of day in the user's chosen format (12- or 24-hour).
+    func time(_ minutes: Int) -> String { TimeParser.display(minutes, uses24Hour: uses24HourTime) }
+    /// Reformats an engine "H:MM" string in the user's chosen format.
+    func time(_ engineTime: String) -> String { TimeParser.display(engineTime, uses24Hour: uses24HourTime) }
+    func timeRange(_ start: Int, _ end: Int, separator: String = " – ") -> String {
+        TimeParser.displayRange(start, end, uses24Hour: uses24HourTime, separator: separator)
+    }
+    func detailText(_ record: ActivityRecord) -> String { record.detailText(uses24Hour: uses24HourTime) }
+
+    func setUses24HourTime(_ value: Bool) {
+        uses24HourTime = value
+        save()
     }
 
     var completionSummary: String {
@@ -175,7 +191,8 @@ final class AppViewModel: ObservableObject {
         guard record.weekdays.isSubset(of: Set(1...7)) else { return false }
         if case .flexible(let duration, let value, let required) = record.details {
             record.details = .flexible(duration: duration, value: required ? nil : value, doToday: required)
-        }
+            if !required { record.window = nil }
+        } else { record.window = nil }
         do { _ = try makeEngineActivity(record) }
         catch { errorMessage = error.localizedDescription; return false }
         let targetDate = date ?? today
@@ -286,7 +303,8 @@ final class AppViewModel: ObservableObject {
         }
         if case .flexible(let duration, let value, let required) = record.details {
             record.details = .flexible(duration: duration, value: required ? nil : value, doToday: required)
-        }
+            if !required { record.window = nil }
+        } else { record.window = nil }
         do { _ = try makeEngineActivity(record) }
         catch { errorMessage = error.localizedDescription; return false }
         let key = dayKey(date)
@@ -329,6 +347,12 @@ final class AppViewModel: ObservableObject {
         rebuildSchedule()
         recordProgress(for: date)
         save()
+    }
+
+    /// The day's hours: its own if set, otherwise the default Day Hours.
+    func dayHours(on date: Date) -> TimeWindow {
+        let plan = dayPlans[dayKey(date)]
+        return TimeWindow(start: plan?.start ?? activeStart, end: plan?.end ?? activeEnd)
     }
 
     /// Pure projection: browsing the calendar never changes today's state or saves previews.
@@ -386,14 +410,14 @@ final class AppViewModel: ObservableObject {
     /// Whether the day uses a hand-made arrangement instead of the optimizer's layout.
     func hasManualLayout(on date: Date) -> Bool { dayPlans[dayKey(date)]?.placements != nil }
 
-    /// Moves a flexible activity to start at `minute` (rounded to 5 minutes). Everything
+    /// Moves a flexible activity to start at `minute`. Everything
     /// else stays where it is. Returns false if it would overlap or leave the day's hours.
     @discardableResult
     func moveActivity(id: UUID, toStart minute: Int, on date: Date) -> Bool {
         guard flexibleDuration(of: id, in: schedule(for: date)) != nil else { return false }
         var positions = currentPlacements(on: date)
         var aside = dayPlans[dayKey(date)]?.setAside ?? []
-        positions[id] = (minute / 5) * 5
+        positions[id] = minute
         aside.remove(id)
         return savePlacements(positions, setAside: aside, on: date)
     }
@@ -455,6 +479,13 @@ final class AppViewModel: ObservableObject {
         save()
     }
 
+    /// Where a flexible activity may go on a day: its "Can be done between" range
+    /// (required activities only) within the day's hours.
+    private func allowedRange(of record: ActivityRecord, start: Int, end: Int) -> (start: Int, end: Int) {
+        guard case .flexible(_, _, true) = record.details, let window = record.window else { return (start, end) }
+        return (max(start, window.start), min(end, window.end))
+    }
+
     private func flexibleDuration(of id: UUID, in day: DaySchedule) -> Int? {
         guard let record = day.eligible.first(where: { $0.id == id })?.record,
               case .flexible(let duration, _, _) = record.details else { return nil }
@@ -484,7 +515,11 @@ final class AppViewModel: ObservableObject {
             switch entry.record.details {
             case .set(let s, let e): blocks.append((s, e))
             case .flexible(let duration, _, _):
-                if let start = positions[entry.id] { blocks.append((start, start + duration)) }
+                if let start = positions[entry.id] {
+                    let allowed = allowedRange(of: entry.record, start: day.start, end: day.end)
+                    guard start >= allowed.start, start + duration <= allowed.end else { return false }
+                    blocks.append((start, start + duration))
+                }
             }
         }
         blocks.sort { $0.0 < $1.0 }
@@ -517,14 +552,15 @@ final class AppViewModel: ObservableObject {
         for entry in eligible {
             if case .set(let s, let e) = entry.record.details { add(entry.record.name, s, e, value: nil, fixed: true) }
         }
-        typealias Flex = (entry: EligibleActivity, duration: Int, value: Int?)
+        typealias Flex = (entry: EligibleActivity, duration: Int, value: Int?, allowed: (start: Int, end: Int))
         let flexible: [Flex] = eligible.compactMap { entry in
             guard case .flexible(let duration, let value, let required) = entry.record.details else { return nil }
-            return (entry, duration, required ? nil : (value ?? 5))
+            return (entry, duration, required ? nil : (value ?? 5), allowedRange(of: entry.record, start: start, end: end))
         }
         var unplaced: [Flex] = []
         for item in flexible.sorted(by: { (placements[$0.entry.id] ?? .max) < (placements[$1.entry.id] ?? .max) }) {
-            if let s = placements[item.entry.id], s >= start, s + item.duration <= end, !overlaps(s, s + item.duration) {
+            if let s = placements[item.entry.id], s >= item.allowed.start, s + item.duration <= item.allowed.end,
+               !overlaps(s, s + item.duration) {
                 add(item.entry.record.name, s, s + item.duration, value: item.value, fixed: false)
             } else if !setAside.contains(item.entry.id) {
                 unplaced.append(item)
@@ -532,12 +568,15 @@ final class AppViewModel: ObservableObject {
         }
         unplaced.sort {
             if ($0.value == nil) != ($1.value == nil) { return $0.value == nil }
+            // Required activities with the narrowest "Can be done between" range go first.
+            let roomA = $0.allowed.end - $0.allowed.start, roomB = $1.allowed.end - $1.allowed.start
+            if $0.value == nil && roomA != roomB { return roomA < roomB }
             if ($0.value ?? 0) != ($1.value ?? 0) { return ($0.value ?? 0) > ($1.value ?? 0) }
             return $0.entry.record.name < $1.entry.record.name
         }
         for item in unplaced {
-            var cursor = start
-            while cursor + item.duration <= end {
+            var cursor = item.allowed.start
+            while cursor + item.duration <= item.allowed.end {
                 if let blocker = taken.filter({ cursor < $0.1 && cursor + item.duration > $0.0 }).map(\.1).max() {
                     cursor = blocker
                 } else {
@@ -816,7 +855,7 @@ final class AppViewModel: ObservableObject {
                                    endTime: TimeParser.toString(end))
         case .flexible(let duration, let value, let required):
             return try FlexibleActivity(name: record.name, durationStr: TimeParser.toString(duration),
-                                        value: value, mustDo: required)
+                                        value: value, mustDo: required, window: record.window)
         }
     }
 
@@ -827,7 +866,8 @@ final class AppViewModel: ObservableObject {
                 dayStart: activeStart, dayEnd: activeEnd, day: currentDay,
                 selections: dayPlans[currentDay]?.selections ?? [:],
                 completed: dayPlans[currentDay]?.completed ?? [], dayPlans: dayPlans, username: username, goals: goals, progressHistory: progressHistory,
-                progressMeasure: progressMeasure, requiredActivityPoints: requiredActivityPoints))
+                progressMeasure: progressMeasure, requiredActivityPoints: requiredActivityPoints,
+                uses24HourTime: uses24HourTime))
             defaults.set(data, forKey: storageKey)
         } catch { errorMessage = "Your changes could not be saved: \(error.localizedDescription)" }
     }

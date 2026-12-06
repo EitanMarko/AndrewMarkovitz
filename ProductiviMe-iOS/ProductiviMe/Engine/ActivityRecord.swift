@@ -8,6 +8,8 @@ struct ActivityRecord: Identifiable, Codable {
     var weekdays: Set<Int> = [] // Calendar weekday: Sunday = 1, Saturday = 7.
     var oneTimeDay: String = ""
     var recurrenceStart: Date? = nil
+    /// "Can be done between" for required flexible activities. nil means any time in the day's hours.
+    var window: TimeWindow? = nil
 
     enum Details: Codable {
         case set(start: Int, end: Int)
@@ -21,13 +23,14 @@ struct ActivityRecord: Identifiable, Codable {
         return .flexible
     }
 
-    var detailText: String {
+    func detailText(uses24Hour: Bool) -> String {
         switch details {
         case .set(let start, let end):
-            return "\(TimeParser.toString(start)) – \(TimeParser.toString(end))"
+            return TimeParser.displayRange(start, end, uses24Hour: uses24Hour)
         case .flexible(let duration, let value, let required):
             let description = required ? "Required" : "Priority \(value ?? 5)"
-            return "\(duration) min • \(description)"
+            let between = required ? window.map { " • " + TimeParser.displayRange($0.start, $0.end, uses24Hour: uses24Hour, separator: "–") } ?? "" : ""
+            return "\(duration) min • \(description)\(between)"
         }
     }
 

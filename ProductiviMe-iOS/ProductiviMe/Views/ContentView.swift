@@ -34,6 +34,8 @@ struct ContentView: View {
             WelcomeView(vm: vm) { hasCompletedWelcome = true }
                 .interactiveDismissDisabled()
         }
+        // Time wheels show AM/PM unless 24-hour time is chosen in Settings.
+        .environment(\.uses24HourTime, vm.uses24HourTime)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { vm.refreshToday() }
         }

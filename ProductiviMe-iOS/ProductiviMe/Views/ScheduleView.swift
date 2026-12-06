@@ -66,7 +66,7 @@ struct DayScheduleView: View {
                             ForEach(unscheduled) { entry in
                                 let isFlexible: Bool = { if case .flexible = entry.record.details { return true }; return false }()
                                 Button { editing = entry.record } label: {
-                                    LabeledContent(entry.record.name, value: entry.record.detailText)
+                                    LabeledContent(entry.record.name, value: vm.detailText(entry.record))
                                         .contentShape(Rectangle())
                                 }
                                 .modifier(ActivityDragDrop(enabled: isFlexible, id: entry.id, acceptsDrops: false) { _ in false })
@@ -150,7 +150,7 @@ struct DayScheduleView: View {
                     .accessibilityLabel("Next day")
             }
             HStack {
-                Text("\(TimeParser.toString(day.start)) – \(TimeParser.toString(day.end))")
+                Text(vm.timeRange(day.start, day.end))
                 Spacer()
                 if day.schedule != nil { Text(day.completionSummary) }
             }
@@ -161,10 +161,10 @@ struct DayScheduleView: View {
     private func timelineRow(_ interval: ScheduleResult.ScheduledInterval, day: AppViewModel.DaySchedule) -> some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .trailing, spacing: 4) {
-                Text(interval.start).font(.caption.weight(.medium))
-                Text(interval.end).font(.caption2)
+                Text(vm.time(interval.start)).font(.caption.weight(.medium))
+                Text(vm.time(interval.end)).font(.caption2)
             }
-            .monospacedDigit().foregroundStyle(.secondary).frame(width: 48, alignment: .trailing).padding(.top, 12)
+            .monospacedDigit().foregroundStyle(.secondary).frame(width: vm.uses24HourTime ? 48 : 64, alignment: .trailing).padding(.top, 12)
             if let activity = interval.activities.first,
                let entry = day.eligible.first(where: { $0.record.name == activity.name }) {
                 let color: Color = activity.isFixed ? .purple : .blue
@@ -265,7 +265,7 @@ private struct DayActivitiesSheet: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(record.name).foregroundStyle(.primary)
-                                    Text(record.detailText).font(.caption).foregroundStyle(.secondary)
+                                    Text(vm.detailText(record)).font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 Image(systemName: vm.isSelected(record, on: date) ? "checkmark.circle.fill" : "circle")

@@ -34,7 +34,7 @@ struct OptimizeScheduleView: View {
                         HStack {
                             Text("Day Hours").foregroundStyle(.primary)
                             Spacer()
-                            Text("\(TimeParser.toString(start)) – \(TimeParser.toString(end))")
+                            Text(vm.timeRange(start, end))
                                 .foregroundStyle(.secondary)
                             Image(systemName: "chevron.down")
                                 .font(.caption.weight(.semibold))
@@ -117,7 +117,7 @@ private struct OptimizeActivityPicker: View {
                                 .foregroundStyle(isOn ? Color.accentColor : .secondary)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(record.name).foregroundStyle(.primary)
-                                Text(record.detailText).font(.caption).foregroundStyle(.secondary)
+                                Text(vm.detailText(record)).font(.caption).foregroundStyle(.secondary)
                                 Text(record.recurrenceText).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -254,7 +254,7 @@ private struct ScheduleComparisonView: View {
         return Button(action: action) {
             VStack(alignment: .leading, spacing: 10) {
                 Text(title).font(.headline).foregroundStyle(color == .goalsLime ? Color.black : color)
-                Text("\(TimeParser.toString(day.start)) – \(TimeParser.toString(day.end))")
+                Text(vm.timeRange(day.start, day.end))
                     .font(.caption).foregroundStyle(.secondary)
                 if day.schedule != nil {
                     Text("\(scheduled.count) activities · \(points) priority pts")
@@ -269,7 +269,7 @@ private struct ScheduleComparisonView: View {
                 } else {
                     ForEach(scheduled) { interval in
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("\(interval.start)–\(interval.end)")
+                            Text("\(vm.time(interval.start))–\(vm.time(interval.end))")
                                 .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                             Text(interval.activities.map(\.name).joined(separator: ", "))
                                 .font(.subheadline.weight(.medium)).foregroundStyle(.primary)

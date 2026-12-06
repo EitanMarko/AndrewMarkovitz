@@ -40,6 +40,19 @@ struct SettingsView: View {
                 Text("The start and end of your day. Your schedule is built within these hours.")
             }
 
+            Section {
+                Picker("Time format", selection: Binding(
+                    get: { vm.uses24HourTime },
+                    set: { vm.setUses24HourTime($0) }
+                )) {
+                    Text("12-hour").tag(false)
+                    Text("24-hour").tag(true)
+                }
+                .pickerStyle(.segmented)
+            } header: { Text("Time format") } footer: {
+                Text(vm.uses24HourTime ? "Times look like 14:30." : "Times look like 2:30 PM.")
+            }
+
             TrackingProgressSections(vm: vm)
         }
         .navigationTitle("Settings")

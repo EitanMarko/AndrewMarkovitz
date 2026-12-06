@@ -19,7 +19,7 @@ struct ActivitiesView: View {
                         Button { editing = record } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(record.name).foregroundStyle(.primary)
-                                Text(record.detailText).font(.caption).foregroundStyle(.secondary)
+                                Text(vm.detailText(record)).font(.caption).foregroundStyle(.secondary)
                                 Text(record.recurrenceText).font(.caption).foregroundStyle(.secondary)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -82,6 +82,8 @@ struct AddActivitySheet: View {
     @State private var flexDuration = 30
     @State private var flexValue = 5
     @State private var doToday = false
+    /// "Can be done between". nil means any time during the day's hours.
+    @State private var window: TimeWindow?
     @State private var weekdays: Set<Int> = []
     @State private var errorText: String?
 
@@ -92,6 +94,7 @@ struct AddActivitySheet: View {
         self.occurrenceEditing = record != nil && date != nil
         if let record {
             _name = State(initialValue: record.name)
+            _window = State(initialValue: record.window)
             _weekdays = State(initialValue: record.weekdays)
             switch record.details {
             case .set(let start, let end):
@@ -106,9 +109,32 @@ struct AddActivitySheet: View {
         }
     }
 
+    private var dayHours: TimeWindow { vm.dayHours(on: date) }
+    /// The range shown in the picker: the saved one, or the day's hours by default.
+    private var shownWindow: TimeWindow { window ?? dayHours }
+
+    /// Why the "Can be done between" range can't be saved, if it can't.
+    private var windowProblem: String? {
+        guard kind == .flexible, doToday else { return nil }
+        if shownWindow.end <= shownWindow.start { return "The end time must be after the start time." }
+        if shownWindow.length < flexDuration {
+            return "The range must be at least as long as the activity (\(flexDuration) min)."
+        }
+        return nil
+    }
+
     private var canSubmit: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            (kind == .set ? setEnd > setStart : flexDuration > 0)
+            (kind == .set ? setEnd > setStart : flexDuration > 0) && windowProblem == nil
+    }
+
+    private func windowBinding(_ keyPath: WritableKeyPath<TimeWindow, Int>) -> Binding<Int> {
+        Binding(get: { shownWindow[keyPath: keyPath] },
+                set: { var updated = shownWindow; updated[keyPath: keyPath] = $0; window = updated })
+    }
+
+    private func rangeText(_ range: TimeWindow) -> String {
+        vm.timeRange(range.start, range.end, separator: "–")
     }
 
     var body: some View {
@@ -135,21 +161,39 @@ struct AddActivitySheet: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                Section("Details") {
+                Section {
                     TextField("Activity name", text: $name)
                     if kind == .set {
                         TimeWheelPicker(title: "Start time", minutes: $setStart)
                         TimeWheelPicker(title: "End time", minutes: $setEnd)
                     } else {
-                        TimeWheelPicker(title: "Duration", minutes: $flexDuration)
+                        TimeWheelPicker(title: "Duration", minutes: $flexDuration, isDuration: true)
                         Toggle(weekdays.isEmpty || (occurrenceEditing && !editSeries) ? "Must do this day" : "Must do on repeat days", isOn: $doToday)
-                        if !doToday { Stepper("Priority: \(flexValue)", value: $flexValue, in: 1...10) }
+                        if doToday {
+                            TimeRangeWheelPicker(title: "Can be done between",
+                                                 start: windowBinding(\.start), end: windowBinding(\.end))
+                        } else {
+                            Stepper("Priority: \(flexValue)", value: $flexValue, in: 1...10)
+                        }
+                    }
+                } header: { Text("Details") } footer: {
+                    if kind == .flexible && doToday {
+                        if let windowProblem {
+                            Text(windowProblem).foregroundStyle(.red)
+                        } else if window == nil || window == dayHours {
+                            Text("Any time during this day's hours (\(rangeText(dayHours))).")
+                        } else {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("It will be scheduled between \(rangeText(shownWindow)).")
+                                Button("Use the day's hours") { window = nil }.font(.footnote)
+                            }
+                        }
                     }
                 }
                 if kind == .flexible {
                     Section {
                         Text(doToday
-                             ? "Required activities have no priority rating. If they cannot all fit, your schedule will show a conflict."
+                             ? "Required activities have no priority rating. They're scheduled within their \"Can be done between\" times. If they cannot all fit, your schedule will show a conflict."
                              : "Priority 1 = low, 10 = high. Flexible activities are included when time allows.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -194,9 +238,11 @@ struct AddActivitySheet: View {
         let details: ActivityRecord.Details = kind == .set
             ? .set(start: setStart, end: setEnd)
             : .flexible(duration: flexDuration, value: doToday ? nil : flexValue, doToday: doToday)
+        // Matching the day's hours means "any time", so it keeps following Day Hours if they change.
+        let savedWindow = kind == .flexible && doToday && window != dayHours ? window : nil
         let updated = ActivityRecord(id: record?.id ?? UUID(), name: name, details: details,
                                      weekdays: weekdays, oneTimeDay: record?.oneTimeDay ?? "",
-                                     recurrenceStart: record?.recurrenceStart)
+                                     recurrenceStart: record?.recurrenceStart, window: savedWindow)
         let saved = occurrenceEditing && !editSeries
             ? vm.updateOccurrence(updated, on: date)
             : vm.addActivity(updated, on: date)

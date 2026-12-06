@@ -15,18 +15,14 @@ struct Interval: Hashable {
         guard self.end > self.start else {
             throw IntervalError.endBeforeStart
         }
-        guard self.start % 5 == 0, self.end % 5 == 0 else {
-            throw IntervalError.notOnFiveMinuteBoundary
-        }
         self.duration = self.end - self.start
     }
 
     enum IntervalError: LocalizedError {
-        case endBeforeStart, notOnFiveMinuteBoundary
+        case endBeforeStart
         var errorDescription: String? {
             switch self {
             case .endBeforeStart:          return "End time must be later than start time"
-            case .notOnFiveMinuteBoundary: return "Times must be on a 5-minute boundary (e.g. 9:00, 9:05)"
             }
         }
     }

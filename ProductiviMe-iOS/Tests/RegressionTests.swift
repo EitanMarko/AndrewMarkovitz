@@ -39,6 +39,9 @@ struct RegressionTests {
         try progressHistoryLifecycle()
         priorityScoring()
         optimizeSchedule()
+        try timeWindows()
+        try oneMinuteTimes()
+        timeFormat()
         print("Passed \(assertions) regression assertions.")
     }
 
@@ -572,6 +575,193 @@ struct RegressionTests {
     }
 
     /// Hand-arranged days: moving, swapping, fitting new activities, and when Optimize appears.
+    /// "Can be done between": required activities stay inside their range.
+    static func timeWindows() throws {
+        func starts(_ result: ScheduleResult) -> [String: Int] {
+            var found: [String: Int] = [:]
+            for interval in result.intervals {
+                for activity in interval.activities { found[activity.name] = try? TimeParser.parse(interval.start) }
+            }
+            return found
+        }
+        func flex(_ name: String, _ minutes: Int, _ priority: Int?, _ window: TimeWindow? = nil) throws -> FlexibleActivity {
+            try FlexibleActivity(name: name, durationStr: TimeParser.toString(minutes), value: priority,
+                                 mustDo: priority == nil, window: window)
+        }
+        // Mow the lawn (30 min) between 9 and 12, in a day that would otherwise fill from 8:00.
+        var engine = try BangForYourBuck(startTime: "8:00", endTime: "18:00")
+        try engine.addActivity(flex("Mow", 30, nil, TimeWindow(start: 9 * 60, end: 12 * 60)))
+        for i in 0..<5 { try engine.addActivity(flex("Read \(i)", 120, 5)) }
+        var result = try engine.generateSchedule()
+        let mow = starts(result)["Mow"]!
+        check(mow >= 9 * 60 && mow + 30 <= 12 * 60, "Required activity stays inside its range")
+
+        // The range leaves room only after a fixed activity.
+        engine = try BangForYourBuck(startTime: "8:00", endTime: "18:00")
+        try engine.addActivity(SetActivity(name: "Call", startTime: "16:30", endTime: "17:00"))
+        try engine.addActivity(flex("Walk", 60, nil, TimeWindow(start: 16 * 60, end: 18 * 60)))
+        check(starts(try engine.generateSchedule())["Walk"] == 17 * 60, "Range plus fixed activity picks the only spot")
+
+        // No room inside the range at all.
+        engine = try BangForYourBuck(startTime: "8:00", endTime: "18:00")
+        try engine.addActivity(SetActivity(name: "Call", startTime: "16:30", endTime: "17:00"))
+        try engine.addActivity(flex("Walk", 60, nil, TimeWindow(start: 16 * 60, end: 17 * 60)))
+        expectFailure("Range blocked by a fixed activity is a conflict") { _ = try engine.generateSchedule() }
+
+        // Two ranges compete: the tighter one must go first.
+        engine = try BangForYourBuck(startTime: "8:00", endTime: "18:00")
+        try engine.addActivity(flex("Wide", 60, nil, TimeWindow(start: 9 * 60, end: 11 * 60)))
+        try engine.addActivity(flex("Tight", 60, nil, TimeWindow(start: 9 * 60, end: 10 * 60)))
+        result = try engine.generateSchedule()
+        check(starts(result)["Tight"] == 9 * 60 && starts(result)["Wide"] == 10 * 60, "Competing ranges both fit")
+
+        // A range that misses the day's hours, and one shorter than the activity.
+        engine = try BangForYourBuck(startTime: "8:00", endTime: "18:00")
+        expectFailure("Range outside the day's hours") {
+            try engine.addActivity(flex("Early", 30, nil, TimeWindow(start: 5 * 60, end: 7 * 60)))
+        }
+        expectFailure("Range shorter than the activity") { _ = try flex("Long", 90, nil, TimeWindow(start: 9 * 60, end: 10 * 60)) }
+        // Optional activities ignore ranges.
+        check(try flex("Optional", 30, 5, TimeWindow(start: 9 * 60, end: 10 * 60)).window == nil, "Optional activities have no range")
+
+        // Large days (more than 14 flexible activities) also respect ranges.
+        engine = try BangForYourBuck(startTime: "8:00", endTime: "18:00")
+        for i in 0..<16 { try engine.addActivity(flex("Task \(i)", 30, 1 + i % 10)) }
+        try engine.addActivity(flex("Lunch", 60, nil, TimeWindow(start: 12 * 60, end: 13 * 60)))
+        try engine.addActivity(flex("Errand", 45, nil, TimeWindow(start: 15 * 60, end: 17 * 60)))
+        result = try engine.generateSchedule()
+        check(starts(result)["Lunch"] == 12 * 60, "Large day keeps Lunch in its range")
+        let errand = starts(result)["Errand"]!
+        check(errand >= 15 * 60 && errand + 45 <= 17 * 60, "Large day keeps Errand in its range")
+
+        // Random days: every schedule has no overlaps and keeps every range.
+        var rng = SystemRandomNumberGenerator()
+        for trial in 0..<300 {
+            engine = try BangForYourBuck(startTime: "8:00", endTime: "18:00")
+            var windows: [String: TimeWindow] = [:]
+            var durations: [String: Int] = [:]
+            if trial % 2 == 0 { try engine.addActivity(SetActivity(name: "Fixed", startTime: "12:00", endTime: "13:00")) }
+            let count = trial % 3 == 0 ? 17 : Int.random(in: 1...10, using: &rng)
+            for i in 0..<count {
+                let minutes = 5 * Int.random(in: 3...18, using: &rng)
+                let required = Int.random(in: 0..<3, using: &rng) == 0
+                var window: TimeWindow?
+                if required && Bool.random(using: &rng) {
+                    let start = 8 * 60 + 5 * Int.random(in: 0...96, using: &rng)
+                    window = TimeWindow(start: start, end: min(18 * 60, start + minutes + 5 * Int.random(in: 0...24, using: &rng)))
+                    if window!.length < minutes { window = nil }
+                }
+                let name = "R\(i)"
+                durations[name] = minutes
+                windows[name] = window
+                try engine.addActivity(flex(name, minutes, required ? nil : Int.random(in: 1...10, using: &rng), window))
+            }
+            guard let schedule = try? engine.generateSchedule() else { continue }
+            var blocks: [(Int, Int)] = []
+            for interval in schedule.intervals where !interval.activities.isEmpty {
+                let start = try TimeParser.parse(interval.start), end = try TimeParser.parse(interval.end)
+                blocks.append((start, end))
+                for activity in interval.activities {
+                    if let window = windows[activity.name] {
+                        check(start >= window.start && end <= window.end, "Random day keeps \(activity.name) in range")
+                    }
+                }
+            }
+            blocks.sort { $0.0 < $1.0 }
+            for i in blocks.indices.dropFirst() { check(blocks[i].0 >= blocks[i - 1].1, "Random day has no overlaps") }
+            check(blocks.allSatisfy { $0.0 >= 8 * 60 && $0.1 <= 18 * 60 }, "Random day stays in day hours")
+        }
+
+        // Saved activities: the range survives a relaunch, and hand moves outside it are rejected.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 11, day: 24, hour: 7))!
+        let defaults = MemoryDefaults()
+        let vm = AppViewModel(defaults: defaults, calendar: calendar, now: { now })
+        var lawn = ActivityRecord(name: "Mow the lawn", details: .flexible(duration: 30, value: nil, doToday: true), weekdays: Set(1...7))
+        lawn.window = TimeWindow(start: 9 * 60, end: 12 * 60)
+        check(vm.addActivity(lawn), "Save an activity with a range")
+        check(vm.applySchedulePlan(on: now, start: 6 * 60, end: 20 * 60, activityIDs: [lawn.id]), "Set the day")
+        let placed = starts(vm.schedule(for: now).schedule!)["Mow the lawn"]!
+        check(placed >= 9 * 60 && placed + 30 <= 12 * 60, "View model schedule keeps the range")
+        check(!vm.moveActivity(id: lawn.id, toStart: 14 * 60, on: now), "Dragging outside the range is rejected")
+        check(vm.moveActivity(id: lawn.id, toStart: 11 * 60, on: now), "Dragging inside the range works")
+        let restored = AppViewModel(defaults: defaults, calendar: calendar, now: { now })
+        check(restored.catalog.first?.window == TimeWindow(start: 9 * 60, end: 12 * 60), "Range survives relaunch")
+        check(restored.catalog.first?.detailText(uses24Hour: true) == "30 min • Required • 9:00–12:00", "Activity list shows the range")
+        check(restored.detailText(restored.catalog.first!) == "30 min • Required • 9:00 AM–12:00 PM", "12-hour list shows AM/PM")
+        var optional = lawn
+        optional.details = .flexible(duration: 30, value: 5, doToday: false)
+        check(vm.addActivity(optional) && vm.catalog.first?.window == nil, "Turning off Must do clears the range")
+        check(vm.dayHours(on: now) == TimeWindow(start: 6 * 60, end: 20 * 60), "Day hours come from the day's plan")
+    }
+
+    /// Times and durations work to the minute, not just on 5-minute steps.
+    static func oneMinuteTimes() throws {
+        func starts(_ result: ScheduleResult) -> [String: Int] {
+            var found: [String: Int] = [:]
+            for interval in result.intervals {
+                for activity in interval.activities { found[activity.name] = try? TimeParser.parse(interval.start) }
+            }
+            return found
+        }
+        var engine = try BangForYourBuck(startTime: "8:03", endTime: "9:00")
+        try engine.addActivity(SetActivity(name: "Call", startTime: "8:17", endTime: "8:29"))
+        try engine.addActivity(FlexibleActivity(name: "Stretch", durationStr: "0:14", value: nil, mustDo: true))
+        try engine.addActivity(FlexibleActivity(name: "Email", durationStr: "0:31", value: 6))
+        var result = try engine.generateSchedule()
+        check(starts(result)["Stretch"] == 8 * 60 + 3, "14-minute activity fills the 14-minute gap exactly")
+        check(starts(result)["Email"] == 8 * 60 + 29, "31-minute activity fills the 31-minute gap exactly")
+        check(result.intervals.allSatisfy { !$0.activities.isEmpty }, "No free time left over")
+
+        // Range on odd minutes.
+        engine = try BangForYourBuck(startTime: "8:00", endTime: "12:00")
+        try engine.addActivity(FlexibleActivity(name: "Pills", durationStr: "0:07", value: nil, mustDo: true,
+                                                window: TimeWindow(start: 9 * 60 + 13, end: 9 * 60 + 20)))
+        check(starts(try engine.generateSchedule())["Pills"] == 9 * 60 + 13, "7-minute range on odd minutes")
+
+        // Large days (more than 14 flexible activities) pack odd lengths to the minute.
+        engine = try BangForYourBuck(startTime: "8:00", endTime: "8:59")
+        for i in 0..<16 { try engine.addActivity(FlexibleActivity(name: "Odd \(i)", durationStr: "0:0\(i % 2 == 0 ? 3 : 7)", value: 5)) }
+        result = try engine.generateSchedule()
+        let used = result.intervals.filter { !$0.activities.isEmpty }.reduce(0) { $0 + $1.durationMinutes }
+        check(used == 59, "Large day uses all 59 minutes with 3- and 7-minute activities")
+
+        // Dragging keeps the exact minute.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 11, day: 24, hour: 7))!
+        let vm = AppViewModel(defaults: MemoryDefaults(), calendar: calendar, now: { now })
+        let walk = ActivityRecord(name: "Walk", details: .flexible(duration: 23, value: 5, doToday: false), weekdays: Set(1...7))
+        check(vm.addActivity(walk), "Save a 23-minute activity")
+        check(vm.applySchedulePlan(on: now, start: 6 * 60 + 41, end: 20 * 60 + 2, activityIDs: [walk.id]), "Day hours on odd minutes")
+        check(vm.moveActivity(id: walk.id, toStart: 10 * 60 + 7, on: now), "Drag to 10:07")
+        check(starts(vm.schedule(for: now).schedule!)["Walk"] == 10 * 60 + 7, "Activity starts at exactly 10:07")
+    }
+
+    /// 12-hour time is the default; 24-hour time is a saved setting.
+    static func timeFormat() {
+        check(TimeParser.display(0, uses24Hour: false) == "12:00 AM", "Midnight")
+        check(TimeParser.display(9 * 60 + 5, uses24Hour: false) == "9:05 AM", "Morning")
+        check(TimeParser.display(12 * 60, uses24Hour: false) == "12:00 PM", "Noon")
+        check(TimeParser.display(23 * 60 + 59, uses24Hour: false) == "11:59 PM", "Late evening")
+        check(TimeParser.display(24 * 60, uses24Hour: false) == "12:00 AM", "End of day is midnight")
+        check(TimeParser.display(14 * 60 + 30, uses24Hour: true) == "14:30", "24-hour time")
+        check(TimeParser.display("17:15", uses24Hour: false) == "5:15 PM", "Engine string to 12-hour")
+        check(TimeParser.displayRange(7 * 60, 23 * 60, uses24Hour: false) == "7:00 AM – 11:00 PM", "12-hour range")
+        let fixed = ActivityRecord(name: "Mincha", details: .set(start: 14 * 60, end: 14 * 60 + 30))
+        check(fixed.detailText(uses24Hour: false) == "2:00 PM – 2:30 PM", "Fixed activity in 12-hour time")
+        check(fixed.detailText(uses24Hour: true) == "14:00 – 14:30", "Fixed activity in 24-hour time")
+
+        let defaults = MemoryDefaults()
+        let vm = AppViewModel(defaults: defaults)
+        check(!vm.uses24HourTime && vm.time(13 * 60) == "1:00 PM", "12-hour time is the default")
+        check(vm.addActivity(fixed), "Save something so settings are written")
+        vm.setUses24HourTime(true)
+        check(vm.time(13 * 60) == "13:00", "Switching to 24-hour time")
+        check(AppViewModel(defaults: defaults).uses24HourTime, "24-hour time survives relaunch")
+    }
+
     static func manualLayout() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "America/New_York")!
